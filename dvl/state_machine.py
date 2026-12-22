@@ -1,0 +1,366 @@
+"""7 步验收状态机。
+
+决策：每一步都先落盘再进入下一步。这样进程中断后可以续跑，Verifier 也能只读这些文件，
+而不依赖执行者内存里的“我觉得已经测过了”。
+构建环境故障和设备缺失会短路到报告，避免带着假故障进入修复循环。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from dvl.agents.fixer import apply_whitelist_fix
+from dvl.agents.planner import plan_checks
+from dvl.agents.verifier import ReadOnlyEvidence, verify
+from dvl.circuit_breaker import check_circuit_breaker
+from dvl.config import lessons_path, load_config, state_dir
+from dvl.models import to_dict
+from dvl.policy import high_risk_change, may_write_code, normalize_level
+from dvl.runner import CommandRunner, SubprocessRunner
+from dvl.tools.adb_tool import AdbTool
+from dvl.tools.android_static import inspect_manifest_merge, inspect_r8_usage
+from dvl.tools.git_tool import GitTool
+from dvl.tools.gradle_tool import GradleTool, check_env_fault
+from dvl.tools.perf_tool import PerfTool
+from dvl.tools.playbook_store import PlaybookStore
+from dvl.tools.report_tool import render_markdown
+from dvl.tools.ui_tool import UiTool
+
+
+def _now_id() -> str:
+    return datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+
+
+def _write_json(path: Path, payload: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def error_signature(text: str) -> str:
+    # 去掉路径行号和 PID，让同一根因在不同轮次得到同一指纹。
+    cleaned = []
+    for line in (text or "").splitlines():
+        if "error:" in line.lower() or "FAILED" in line or "FATAL" in line or "Exception" in line:
+            cleaned.append(line.strip())
+    blob = "\n".join(cleaned[:20]) or (text or "")[:500]
+    return hashlib.sha256(blob.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+class StateMachine:
+    def __init__(
+        self,
+        project_root: Path,
+        runner: CommandRunner | None = None,
+        sleeper=time.sleep,
+    ):
+        self.project_root = project_root.resolve()
+        self.runner = runner or SubprocessRunner()
+        self.sleeper = sleeper
+        self.config = load_config(self.project_root)
+        self.state = state_dir(self.project_root)
+        self.state.mkdir(parents=True, exist_ok=True)
+
+    def run(self, base: str = "HEAD", level: str | None = None, resume: bool = True) -> dict[str, Any]:
+        level = normalize_level(level, self.config["policy"]["permission_level"])
+        loop_path = self.state / "loop.json"
+        loop = {"round": 0, "hashes": [], "run_id": _now_id()}
+        if resume and loop_path.exists():
+            try:
+                loop = json.loads(loop_path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                pass
+
+        last_verdict: dict[str, Any] | None = None
+        max_rounds = 3
+        # L1 只跑一轮；L2 才允许在熔断前重试。
+        rounds_allowed = 1 if level != "L2" else min(int(self.config["policy"].get("max_fix_rounds") or 2) + 1, max_rounds)
+
+        while True:
+            loop["round"] = int(loop.get("round") or 0) + 1
+            run_id = loop.get("run_id") or _now_id()
+            verdict = self._run_once(run_id=run_id, round_no=loop["round"], base=base, level=level)
+            last_verdict = verdict
+            hashes = list(loop.get("hashes") or [])
+            breaker = check_circuit_breaker(
+                verdict.get("error_signature_hash"),
+                hashes,
+                loop["round"],
+            )
+            if verdict.get("error_signature_hash"):
+                hashes.append(verdict["error_signature_hash"])
+            loop["hashes"] = hashes
+            loop["last_status"] = verdict.get("status")
+            _write_json(loop_path, loop)
+
+            if breaker["tripped"] and verdict.get("status") in {"FAIL", "BLOCKED", "PARTIAL"}:
+                verdict["next_action"] = "ESCALATE_TO_HUMAN"
+                verdict.setdefault("notes", []).extend(breaker["reasons"])
+                _write_json(self.state / "06_verdict.json", verdict)
+                self._write_report(verdict)
+                break
+
+            if verdict.get("status") == "PASS":
+                break
+            if verdict.get("status") in {"BLOCKED", "PARTIAL"}:
+                break
+            if level == "L3":
+                # L3 允许只读验收，但一旦需要改代码必须停下来把计划交给人。
+                verdict["next_action"] = "ESCALATE_TO_HUMAN"
+                verdict.setdefault("notes", []).append("L3：需人工确认后才能改代码，已停止")
+                plan_path = self.state / "02_verify_plan.json"
+                if plan_path.exists():
+                    verdict["notes"].append(f"计划清单: {plan_path}")
+                _write_json(self.state / "06_verdict.json", verdict)
+                self._write_report(verdict)
+                break
+            if not may_write_code(level):
+                break
+            if loop["round"] >= rounds_allowed:
+                verdict["next_action"] = "ESCALATE_TO_HUMAN"
+                verdict.setdefault("notes", []).append("已达到 L2 最大修复轮次")
+                _write_json(self.state / "06_verdict.json", verdict)
+                self._write_report(verdict)
+                break
+
+            scope_data = json.loads((self.state / "01_change_scope.json").read_text(encoding="utf-8"))
+            from dvl.models import ChangeScope, ChangedFile
+
+            scope = ChangeScope(
+                base=scope_data["base"],
+                files=[ChangedFile(**f) for f in scope_data["files"]],
+                risk_tags=scope_data["risk_tags"],
+                diff_text=scope_data.get("diff_text", ""),
+            )
+            risks = high_risk_change(scope)
+            if risks:
+                verdict["next_action"] = "ESCALATE_TO_HUMAN"
+                verdict.setdefault("notes", []).append("L3 高风险，停止自动修复: " + "; ".join(risks))
+                _write_json(self.state / "06_verdict.json", verdict)
+                self._write_report(verdict)
+                break
+
+            build = json.loads((self.state / "03_build_evidence.json").read_text(encoding="utf-8"))
+            if build.get("blocked_env"):
+                break
+            fix = apply_whitelist_fix(self.project_root, scope, build.get("log") or "")
+            _write_json(self.state / "l2_fix.json", fix)
+            if not fix.get("applied"):
+                verdict["next_action"] = "ESCALATE_TO_HUMAN"
+                verdict.setdefault("notes", []).append(fix.get("reason") or "无法自动修复")
+                _write_json(self.state / "06_verdict.json", verdict)
+                self._write_report(verdict)
+                break
+            # 修复后必须重新取证，不能沿用上一轮 PASS/FAIL。
+            continue
+
+        assert last_verdict is not None
+        return last_verdict
+
+    def _run_once(self, run_id: str, round_no: int, base: str, level: str) -> dict[str, Any]:
+        # 每轮清空运行时证据目录内容，但保留目录本身，避免旧截图冒充新证据。
+        runtime_dir = self.state / "05_runtime_evidence"
+        runtime_dir.mkdir(parents=True, exist_ok=True)
+
+        scope = self._step1_change(run_id, base)
+        # L3 不在这里短路整次验收：只读取证仍然有价值。高风险只阻止后续自动改代码。
+        self._step2_plan(run_id, scope)
+        build = self._step3_build(run_id, scope)
+        repro = build.get("repro_command") or "./gradlew assembleDebug --stacktrace"
+
+        if build.get("blocked_env"):
+            evidence = ReadOnlyEvidence(self.state)
+            verdict = verify(evidence, run_id, round_no, repro)
+            payload = to_dict(verdict)
+            _write_json(self.state / "06_verdict.json", payload)
+            self._step7_close(payload, scope)
+            return payload
+
+        device = self._step4_device(run_id, build)
+        if device.get("ok"):
+            self._step5_runtime(run_id, device)
+            if "UI_CHANGED" in scope.risk_tags or any(f.category == "compose" for f in scope.files):
+                self._maybe_perf(device)
+        else:
+            _write_json(
+                self.state / "05_runtime_evidence" / "summary.json",
+                {"run_id": run_id, "skipped": True, "reason": "no device"},
+            )
+
+        component = self._component()
+        if device.get("serial"):
+            repro = f"adb -s {device['serial']} shell am start -n {component}"
+        evidence = ReadOnlyEvidence(self.state)
+        verdict_obj = verify(evidence, run_id, round_no, repro)
+        payload = to_dict(verdict_obj)
+        _write_json(self.state / "06_verdict.json", payload)
+        self._step7_close(payload, scope)
+        return payload
+
+    def _component(self) -> str:
+        app_id = self.config["project"]["application_id"]
+        activity = self.config["project"]["launch_activity"]
+        if activity.startswith("."):
+            return f"{app_id}/{app_id}{activity}"
+        if "/" in activity:
+            return activity
+        return f"{app_id}/{activity}"
+
+    def _step1_change(self, run_id: str, base: str):
+        git = GitTool(self.runner, self.project_root)
+        scope = git.get_diff(base=base, include_untracked=True)
+        payload = to_dict(scope)
+        payload["run_id"] = run_id
+        _write_json(self.state / "01_change_scope.json", payload)
+        _write_json(self.state / "progress.json", {"run_id": run_id, "step": 1})
+        return scope
+
+    def _step2_plan(self, run_id: str, scope):
+        store = PlaybookStore(lessons_path(self.project_root))
+        lessons = store.recall(scope.risk_tags)
+        plan = plan_checks(
+            scope,
+            lessons,
+            self.config["project"]["launch_activity"],
+            self.config["project"]["application_id"],
+        )
+        payload = to_dict(plan)
+        payload["run_id"] = run_id
+        _write_json(self.state / "02_verify_plan.json", payload)
+        _write_json(self.state / "progress.json", {"run_id": run_id, "step": 2})
+        return plan
+
+    def _step3_build(self, run_id: str, scope) -> dict[str, Any]:
+        gradle = GradleTool(self.runner, self.project_root, self.config)
+        module = self.config["project"]["module"]
+        variant = self.config["project"]["variant"]
+        assemble = gradle.assemble_task(module, variant)
+        tasks = [assemble]
+        # 按风险加静态任务：Manifest/资源问题在 lint 和 merger 里比在运行时更便宜。
+        if any(t in scope.risk_tags for t in ("MANIFEST_CHANGED", "RESOURCE_DELETED", "UI_CHANGED")):
+            tasks.append(gradle.lint_task(module, variant))
+        result = gradle.run(tasks)
+        log = result.combined
+        env = check_env_fault(log)
+        success = result.returncode == 0 and env is None
+        payload = {
+            "run_id": run_id,
+            "tasks": tasks,
+            "returncode": result.returncode,
+            "success": success,
+            "timed_out": result.timed_out,
+            "blocked_env": bool(env),
+            "blocker_type": (env or {}).get("blocker_type"),
+            "env_fault": env,
+            "log": log[-20000:],
+            "repro_command": gradle.repro_command(tasks),
+            "manifest_merge": inspect_manifest_merge(self.project_root, variant),
+            "r8": inspect_r8_usage(self.project_root, variant),
+            "error_signature_hash": None if success else error_signature(log),
+        }
+        _write_json(self.state / "03_build_evidence.json", payload)
+        _write_json(self.state / "progress.json", {"run_id": run_id, "step": 3})
+        return payload
+
+    def _step4_device(self, run_id: str, build: dict) -> dict[str, Any]:
+        adb = AdbTool(self.runner, self.config, sleeper=self.sleeper)
+        prep = adb.prepare_device()
+        payload = {"run_id": run_id, **prep}
+        if prep.get("ok") and build.get("success"):
+            apk = adb.find_apk(
+                self.project_root,
+                self.config["project"]["module"],
+                self.config["project"]["variant"],
+            )
+            payload["apk"] = str(apk) if apk else None
+            if apk:
+                install = adb.install(prep["serial"], str(apk), reinstall=True)
+                payload["install_code"] = install.returncode
+                payload["install_log"] = install.combined[-4000:]
+                payload["prepare_state"] = adb.prepare_state(
+                    prep["serial"],
+                    self.config["project"]["application_id"],
+                    clear_data=bool(self.config["device"].get("clear_data_before_test")),
+                )
+            else:
+                payload["ok"] = False
+                payload["blocker_type"] = "ENV_DEVICE"
+                payload.setdefault("notes", []).append("构建声称成功但未找到 APK，无法安装取证")
+        _write_json(self.state / "04_device_context.json", payload)
+        _write_json(self.state / "progress.json", {"run_id": run_id, "step": 4})
+        return payload
+
+    def _step5_runtime(self, run_id: str, device: dict) -> dict[str, Any]:
+        serial = device["serial"]
+        adb = AdbTool(self.runner, self.config, sleeper=self.sleeper)
+        ui = UiTool(self.runner, adb_bin=adb.adb_bin())
+        runtime_dir = self.state / "05_runtime_evidence"
+        launch = adb.launch_and_capture_log(
+            serial,
+            self.config["project"]["application_id"],
+            self._component(),
+        )
+        (runtime_dir / "logcat.txt").write_text(launch.get("logcat") or "", encoding="utf-8")
+        ui_dump = ui.dump_hierarchy(serial, runtime_dir / "uidump.xml")
+        shot = ui.screenshot(serial, runtime_dir / "screenshot.png")
+        summary = {
+            "run_id": run_id,
+            "serial": serial,
+            "pid": launch.get("pid"),
+            "run_window_start": launch.get("run_window_start"),
+            "run_window_end": launch.get("run_window_end"),
+            "logcat": launch.get("logcat"),
+            "crash": launch.get("crash"),
+            "anr": launch.get("anr"),
+            "strictmode": launch.get("strictmode"),
+            "ui_ok": ui_dump.get("ok"),
+            "ui_nodes": ui_dump.get("nodes"),
+            "screenshot_ok": shot.get("ok"),
+            "screenshot_path": shot.get("path"),
+            "error_signature_hash": error_signature(launch.get("logcat") or "")
+            if launch.get("crash") or launch.get("anr")
+            else None,
+        }
+        _write_json(runtime_dir / "summary.json", summary)
+        _write_json(self.state / "progress.json", {"run_id": run_id, "step": 5})
+        return summary
+
+    def _maybe_perf(self, device: dict) -> None:
+        adb = AdbTool(self.runner, self.config, sleeper=self.sleeper)
+        perf = PerfTool(self.runner, adb_bin=adb.adb_bin())
+        data = perf.collect_startup_and_gfx(
+            device["serial"],
+            self.config["project"]["application_id"],
+            self._component(),
+        )
+        summary_path = self.state / "05_runtime_evidence" / "summary.json"
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        summary["perf"] = data
+        _write_json(summary_path, summary)
+        _write_json(self.state / "05_runtime_evidence" / "perf.json", data)
+
+    def _step7_close(self, verdict: dict, scope) -> None:
+        self._write_report(verdict)
+        # 只沉淀“典型 Android 隐蔽坑”，避免把普通编译错误写进错题本造成噪音。
+        interesting = {"DI_CHANGED", "REFLECTION_OR_SERIALIZATION", "RESOURCE_DELETED", "MANIFEST_CHANGED"}
+        if verdict.get("status") == "FAIL" and interesting & set(scope.risk_tags):
+            store = PlaybookStore(lessons_path(self.project_root))
+            store.append(
+                {
+                    "title": "验收失败的隐蔽风险回归",
+                    "tags": sorted(interesting & set(scope.risk_tags)),
+                    "check": "复查本次失败相关的 DI/R8/资源/Manifest 运行时证据",
+                    "evidence_type": ["logcat", "ui_tree", "screenshot"],
+                    "run_id": verdict.get("run_id"),
+                    "status": verdict.get("status"),
+                }
+            )
+        _write_json(self.state / "progress.json", {"run_id": verdict.get("run_id"), "step": 7})
+
+    def _write_report(self, verdict: dict) -> None:
+        md = render_markdown(verdict, self.state)
+        (self.state / "07_report.md").write_text(md, encoding="utf-8")

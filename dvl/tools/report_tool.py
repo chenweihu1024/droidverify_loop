@@ -1,0 +1,58 @@
+"""report_tool：把裁决和证据路径渲染成人类可读的 Markdown。
+
+决策：报告必须带可复制的复现命令。FAIL/PARTIAL 如果只能看结论、不能一键重跑，
+开发者无法判断是工具误报还是真缺陷。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+
+def render_markdown(verdict: dict[str, Any], evidence_dir: Path, extra: dict[str, Any] | None = None) -> str:
+    extra = extra or {}
+    lines = [
+        f"# DVL 验收报告 `{verdict.get('run_id', '')}`",
+        "",
+        f"- 结论: **{verdict.get('status')}**",
+        f"- 阻塞类型: `{verdict.get('blocker_type')}`",
+        f"- 轮次: {verdict.get('round')}",
+        f"- 下一步: `{verdict.get('next_action')}`",
+        f"- 错误指纹: `{verdict.get('error_signature_hash')}`",
+        "",
+        "## 复现命令",
+        "",
+        "```bash",
+        verdict.get("repro_command") or extra.get("repro_command") or "# 无",
+        "```",
+        "",
+        "## 逐项核对",
+        "",
+    ]
+    for check in verdict.get("checks") or []:
+        lines.append(f"### {check.get('id')} — {check.get('result')}")
+        lines.append("")
+        lines.append(f"- 要求: {check.get('requirement')}")
+        lines.append(f"- 证据类型: {', '.join(check.get('evidence_type') or [])}")
+        lines.append(f"- 原因: {check.get('reason')}")
+        lines.append("")
+
+    notes = verdict.get("notes") or extra.get("notes") or []
+    if notes:
+        lines.append("## 说明")
+        lines.append("")
+        for note in notes:
+            lines.append(f"- {note}")
+        lines.append("")
+
+    lines.append("## 证据目录")
+    lines.append("")
+    lines.append(f"- `{evidence_dir}`")
+    runtime = evidence_dir / "05_runtime_evidence"
+    if runtime.exists():
+        for path in sorted(runtime.rglob("*")):
+            if path.is_file():
+                lines.append(f"- `{path}`")
+    lines.append("")
+    return "\n".join(lines)

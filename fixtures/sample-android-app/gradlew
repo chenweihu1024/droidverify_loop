@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# 夹具 Wrapper：模拟 assembleDebug 成功并产出假 APK，不调用真实 AGP。
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+OUT="$ROOT/app/build/outputs/apk/debug"
+mkdir -p "$OUT"
+echo "fake-apk" > "$OUT/app-debug.apk"
+echo "BUILD SUCCESSFUL"
+exit 0
