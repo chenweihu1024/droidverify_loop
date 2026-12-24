@@ -1,7 +1,8 @@
 """最小 MCP stdio 服务：把 DVL 工具暴露给 Cursor / Claude Code 等宿主。
 
-决策：MVP 不引入额外 MCP SDK，按 JSON-RPC 实现 initialize / tools/list / tools/call。
-宿主只需在任务收尾调用 dvl_verify，并阅读 07_report.md。Verifier 相关工具保持只读。
+决策：MCP stdio 的标准帧是 `Content-Length: N\\r\\n\\r\\n` + JSON 正文。
+按行读写 JSON 时，Cursor / Claude Code 等宿主无法完成 initialize，工具面等于不可用。
+收尾约定只调用 `dvl_verify`，避免宿主拆开原子工具绕过 7 步状态机。
 """
 
 from __future__ import annotations
@@ -9,7 +10,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, BinaryIO, Callable
 
 from dvl.circuit_breaker import check_circuit_breaker
 from dvl.config import lessons_path, load_config, state_dir
@@ -35,6 +36,39 @@ def _err(id_: Any, code: int, message: str) -> dict:
     return {"jsonrpc": "2.0", "id": id_, "error": {"code": code, "message": message}}
 
 
+def encode_framed_message(payload: dict) -> bytes:
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    header = f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
+    return header + body
+
+
+def read_framed_message(stream: BinaryIO) -> dict | None:
+    """读取一条 Content-Length 帧。流结束返回 None。"""
+    headers: dict[str, str] = {}
+    while True:
+        line = stream.readline()
+        if not line:
+            # 已经读到半截却遇到 EOF，说明不是合法 Content-Length 帧。
+            if headers:
+                raise ValueError("MCP 帧缺少 Content-Length")
+            return None
+        if line in (b"\r\n", b"\n"):
+            break
+        decoded = line.decode("ascii", "replace").strip()
+        if ":" not in decoded:
+            continue
+        key, value = decoded.split(":", 1)
+        headers[key.strip().lower()] = value.strip()
+    length_raw = headers.get("content-length")
+    if not length_raw:
+        raise ValueError("MCP 帧缺少 Content-Length")
+    length = int(length_raw)
+    body = stream.read(length)
+    if len(body) < length:
+        raise ValueError("MCP 帧正文长度不足")
+    return json.loads(body.decode("utf-8"))
+
+
 class McpApp:
     def __init__(self, default_project: Path):
         self.default_project = default_project
@@ -42,8 +76,8 @@ class McpApp:
 
     def tools(self) -> list[dict]:
         names = [
-            ("dvl_init", "初始化 .dvl 配置"),
-            ("dvl_verify", "运行完整 7 步验收并返回报告路径"),
+            ("dvl_init", "初始化 .dvl 配置，并探测 applicationId 与启动 Activity"),
+            ("dvl_verify", "收尾验收：运行完整 7 步状态机并返回 07_report.md 路径。宿主完成 Android 改动后应调用本工具，不要拆开原子步骤。"),
             ("git_get_diff", "读取 git diff 与未跟踪文件"),
             ("android_static_classify_files", "按路径/内容给变更打风险标签"),
             ("playbook_recall", "按标签召回错题本"),
@@ -65,7 +99,15 @@ class McpApp:
             {
                 "name": name,
                 "description": desc,
-                "inputSchema": {"type": "object", "additionalProperties": True},
+                "inputSchema": {
+                    "type": "object",
+                    "additionalProperties": True,
+                    "properties": {
+                        "project": {"type": "string", "description": "Android 工程根目录"},
+                        "base": {"type": "string", "description": "git diff 基线，默认 HEAD"},
+                        "level": {"type": "string", "description": "L1 / L2 / L3"},
+                    },
+                },
             }
             for name, desc in names
         ]
@@ -118,7 +160,12 @@ class McpApp:
     def _verify(self, project: Path, arguments: dict) -> dict:
         machine = StateMachine(project, runner=self.runner)
         verdict = machine.run(base=arguments.get("base", "HEAD"), level=arguments.get("level"))
-        return {"verdict": verdict, "report": str(state_dir(project) / "07_report.md")}
+        report = state_dir(project) / "07_report.md"
+        return {
+            "verdict": verdict,
+            "report": str(report),
+            "report_markdown": report.read_text(encoding="utf-8") if report.exists() else "",
+        }
 
     def _append(self, project: Path, arguments: dict) -> dict:
         PlaybookStore(lessons_path(project)).append(arguments.get("lesson_entry") or arguments)
@@ -144,43 +191,49 @@ class McpApp:
         return render_markdown(verdict, state_dir(project))
 
 
+def handle_rpc(app: McpApp, msg: dict) -> dict | None:
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        return _ok(
+            mid,
+            {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "droidverify-loop", "version": "0.1.0"},
+            },
+        )
+    if method == "notifications/initialized":
+        return None
+    if method == "tools/list":
+        return _ok(mid, {"tools": app.tools()})
+    if method == "tools/call":
+        params = msg.get("params") or {}
+        try:
+            result = app.call(params.get("name"), params.get("arguments") or {})
+            return _ok(mid, {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]})
+        except Exception as exc:  # noqa: BLE001 — MCP 需把错误返回给宿主，而不是让服务崩溃
+            return _err(mid, -32000, str(exc))
+    if method == "ping":
+        return _ok(mid, {})
+    if mid is None:
+        return None
+    return _err(mid, -32601, f"unknown method {method}")
+
+
 def serve_stdio(default_project: Path) -> None:
     app = McpApp(default_project)
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
+    stdin = sys.stdin.buffer
+    stdout = sys.stdout.buffer
+    while True:
         try:
-            msg = json.loads(line)
-        except json.JSONDecodeError:
+            msg = read_framed_message(stdin)
+        except (ValueError, json.JSONDecodeError):
+            break
+        if msg is None:
+            break
+        resp = handle_rpc(app, msg)
+        if resp is None:
             continue
-        mid = msg.get("id")
-        method = msg.get("method")
-        if method == "initialize":
-            resp = _ok(
-                mid,
-                {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "droidverify-loop", "version": "0.1.0"},
-                },
-            )
-        elif method == "notifications/initialized":
-            continue
-        elif method == "tools/list":
-            resp = _ok(mid, {"tools": app.tools()})
-        elif method == "tools/call":
-            params = msg.get("params") or {}
-            try:
-                result = app.call(params.get("name"), params.get("arguments") or {})
-                resp = _ok(mid, {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]})
-            except Exception as exc:  # noqa: BLE001 — MCP 需把错误返回给宿主，而不是让服务崩溃
-                resp = _err(mid, -32000, str(exc))
-        elif method == "ping":
-            resp = _ok(mid, {})
-        else:
-            if mid is None:
-                continue
-            resp = _err(mid, -32601, f"unknown method {method}")
-        sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
-        sys.stdout.flush()
+        stdout.write(encode_framed_message(resp))
+        stdout.flush()

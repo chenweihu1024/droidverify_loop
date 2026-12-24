@@ -75,5 +75,9 @@ def load_config(project_root: Path) -> dict[str, Any]:
     return _deep_merge(DEFAULT_CONFIG, raw)
 
 
+def dump_config(config: dict[str, Any] | None = None) -> str:
+    return yaml.safe_dump(config or DEFAULT_CONFIG, sort_keys=False, allow_unicode=True)
+
+
 def dump_default_config() -> str:
-    return yaml.safe_dump(DEFAULT_CONFIG, sort_keys=False, allow_unicode=True)
+    return dump_config(DEFAULT_CONFIG)

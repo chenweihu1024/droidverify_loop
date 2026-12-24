@@ -19,6 +19,9 @@ dvl = "dvl.cli:main"
 [tool.setuptools.packages.find]
 include = ["dvl*"]
 
+[tool.setuptools.package-data]
+dvl = ["AGENT_PROMPT.md"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
