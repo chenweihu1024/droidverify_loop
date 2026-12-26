@@ -13,6 +13,7 @@ def test_init_generates_studio_files_with_project_root_workdir(tmp_path: Path):
     text = wrapper.read_text(encoding="utf-8")
     assert "dvl verify --project" in text
     assert "--mode offline" in text
+    assert "--fresh" in text
     xml = tools.read_text(encoding="utf-8")
     assert "$ProjectFileDir$" in xml
     assert str(wrapper.resolve()) in xml

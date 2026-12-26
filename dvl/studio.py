@@ -32,10 +32,11 @@ set -euo pipefail
 ROOT="${1:-.}"
 cd "$ROOT"
 # Studio 按钮走离线版：不依赖 Agent。没有本地改动时，verify 会退化成同步配置并启动应用。
+# --fresh：每次点击都是一次新的验收，避免沿用上次 loop 的旧 run_id 和轮次。
 if command -v dvl >/dev/null 2>&1; then
-  exec dvl verify --project "$ROOT" --mode offline
+  exec dvl verify --project "$ROOT" --mode offline --fresh
 fi
-exec python3 -m dvl verify --project "$ROOT" --mode offline
+exec python3 -m dvl verify --project "$ROOT" --mode offline --fresh
 """
 
 

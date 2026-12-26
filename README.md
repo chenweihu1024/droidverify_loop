@@ -143,6 +143,8 @@ sed -n '1,8p' .dvl/config.yaml
 
 ![真实截图：Create Tool 对话框中已填入 DVL Verify 的 Program、Arguments 和 Working directory](docs/images/06-studio-create-tool.png)
 
+![真实截图：当前 External Tool 的 Program 指向 .dvl/studio/dvl-verify.sh](docs/images/15-studio-edit-tool.png)
+
 ![真实截图：External Tools 列表中已经出现 DVL Verify](docs/images/07-studio-tool-listed.png)
 
 如果找不到 `dvl-verify.sh`：先回到 1.2 执行 `dvl init`。
@@ -155,6 +157,8 @@ sed -n '1,8p' .dvl/config.yaml
 
 ![真实截图：Tools | External Tools | DVL Verify](docs/images/08-studio-tools-menu.png)
 
+![真实截图：再次打开 Tools | External Tools | DVL Verify](docs/images/16-studio-tools-menu.png)
+
 点击之后会怎样：
 
 - **你改过代码**：DVL 先读这次 git diff，再按风险编译。同一次运行里会抓 logcat、界面控件树和截图，检查崩溃、ANR、控件缺失或不可见等问题。最后写出报告和复现命令。
@@ -165,6 +169,10 @@ sed -n '1,8p' .dvl/config.yaml
 ![真实截图：Studio 中实际运行 DVL Verify 后的报告开头。演示环境没有设备，结论为 BLOCKED](docs/images/09-studio-run-output.png)
 
 ![真实截图：同一次 Studio 运行结束，退出码为 4](docs/images/10-studio-run-exit.png)
+
+![真实截图：当前离线包装脚本点击后，报告显示模式 offline、轮次 1](docs/images/17-studio-run-offline.png)
+
+![真实截图：当前 Studio 运行结束，退出码为 4](docs/images/18-studio-run-exit.png)
 
 完整报告仍在 `.dvl/dvl-state/07_report.md`。
 
