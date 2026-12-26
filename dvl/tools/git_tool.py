@@ -20,9 +20,9 @@ def is_tooling_path(path: str) -> bool:
     p = path.replace("\\", "/")
     if p.startswith("./"):
         p = p[2:]
-    if p in {".gitignore", ".dvl", ".idea", ".gradle"}:
+    if p in {".gitignore", ".dvl", ".idea", ".gradle", ".run"}:
         return True
-    if p.startswith(_TOOLING_PREFIXES):
+    if p.startswith(_TOOLING_PREFIXES) or p.startswith(".run/"):
         return True
     if p == "build" or p.startswith("build/") or "/build/" in f"/{p}/":
         return True

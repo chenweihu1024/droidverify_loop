@@ -35,6 +35,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "permission_level": "L1",
         "max_fix_rounds": 2,
     },
+    "git": {
+        "track": False,
+    },
 }
 
 

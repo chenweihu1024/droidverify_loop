@@ -1,4 +1,4 @@
-"""CLI：dvl init / verify / install / mcp / studio-setup。"""
+"""CLI：dvl init / verify / install / mcp / studio-setup / track-git。"""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from dvl.config import config_path
+from dvl.git_ignore import disable_tracking, enable_tracking
 from dvl.init_cmd import init_project
 from dvl.install import install_dvl
 from dvl.mcp_server import serve_stdio
@@ -45,13 +46,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_mcp = sub.add_parser("mcp", help="以 Content-Length 帧的 stdio MCP Server 提供工具")
     p_mcp.add_argument("--project", default=".", help="默认工程根目录")
 
-    p_studio = sub.add_parser("studio-setup", help="生成 Android Studio External Tools / Run Configuration")
+    p_studio = sub.add_parser("studio-setup", help="重新生成 Android Studio 运行配置和离线验收脚本")
     p_studio.add_argument("--project", default=".", help="Android 工程根目录")
     p_studio.add_argument(
         "--write-idea",
         action="store_true",
-        help="若工程已有 .idea/，把 DVL Verify 运行配置写进 .idea/runConfigurations/",
+        default=True,
+        help="把 DVL Verify 运行配置写进 .idea/runConfigurations/ 和 .run/（默认开启）",
     )
+    p_studio.add_argument(
+        "--skip-idea",
+        action="store_true",
+        help="只刷新 .dvl/studio/，不写 .idea/runConfigurations/",
+    )
+
+    p_track = sub.add_parser("track-git", help="允许把 DVL 文件纳入 git 跟踪")
+    p_track.add_argument("--project", default=".", help="Android 工程根目录")
+
+    p_untrack = sub.add_parser("untrack-git", help="恢复默认：git 忽略 DVL 文件")
+    p_untrack.add_argument("--project", default=".", help="Android 工程根目录")
     return parser
 
 
@@ -100,7 +113,23 @@ def main(argv: list[str] | None = None) -> int:
         serve_stdio(Path(args.project))
         return 0
     if args.cmd == "studio-setup":
-        result = studio_setup(Path(args.project), write_idea=args.write_idea)
+        result = studio_setup(Path(args.project), write_idea=not args.skip_idea)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "track-git":
+        try:
+            result = enable_tracking(Path(args.project))
+        except FileNotFoundError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "untrack-git":
+        try:
+            result = disable_tracking(Path(args.project))
+        except FileNotFoundError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     return 1

@@ -1,4 +1,4 @@
-"""dvl init：只新增 .dvl/，不改业务 Gradle。"""
+"""dvl init：写入 .dvl/ 和 Studio 运行配置，不改业务 Gradle。"""
 
 from __future__ import annotations
 
@@ -7,9 +7,8 @@ from pathlib import Path
 
 from dvl.config import DEFAULT_CONFIG, config_path, dvl_dir, dump_config, lessons_path, state_dir
 from dvl.detect import detect_android_project
+from dvl.git_ignore import sync_ignore_for_project
 from dvl.studio import write_studio_files
-
-GITIGNORE_LINE = ".dvl/dvl-state/"
 
 AGENT_PROMPT_NAME = "AGENT_PROMPT.md"
 
@@ -59,15 +58,11 @@ def init_project(project_root: Path) -> dict:
         prompt_path.write_text(bundled_agent_prompt(), encoding="utf-8")
         created.append(str(prompt_path))
 
-    studio = write_studio_files(root, write_idea=False)
+    studio = write_studio_files(root, write_idea=True)
     created.extend(studio["written"])
 
-    gitignore = root / ".gitignore"
-    existing = gitignore.read_text(encoding="utf-8") if gitignore.exists() else ""
-    if GITIGNORE_LINE not in existing.splitlines():
-        prefix = "" if existing.endswith("\n") or existing == "" else "\n"
-        gitignore.write_text(existing + prefix + GITIGNORE_LINE + "\n", encoding="utf-8")
-        created.append(str(gitignore))
+    ignore = sync_ignore_for_project(root)
+    created.extend(ignore.get("written") or [])
 
     return {
         "project_root": str(root),
@@ -76,5 +71,6 @@ def init_project(project_root: Path) -> dict:
         "wrote_config": wrote_config,
         "detection": detection,
         "studio": studio,
+        "git": ignore,
         "warnings": detection.get("warnings") or [],
     }

@@ -97,7 +97,9 @@ def test_init_creates_config(tmp_path: Path):
     result = init_project(tmp_path)
     assert (tmp_path / ".dvl" / "config.yaml").exists()
     assert (tmp_path / ".dvl" / "lessons.jsonl").exists()
-    assert ".dvl/dvl-state/" in (tmp_path / ".gitignore").read_text(encoding="utf-8")
+    gitignore = (tmp_path / ".gitignore").read_text(encoding="utf-8")
+    assert ".dvl/" in gitignore
+    assert ".run/DVL_Verify.run.xml" in gitignore
     assert result["config"].endswith("config.yaml")
 
 

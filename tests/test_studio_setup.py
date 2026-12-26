@@ -9,6 +9,8 @@ def test_init_generates_studio_files_with_project_root_workdir(tmp_path: Path):
     wrapper = tmp_path / ".dvl/studio/dvl-verify.sh"
     tools = tmp_path / ".dvl/studio/external-tools.xml"
     run_cfg = tmp_path / ".dvl/studio/DVL_Verify.run.xml"
+    shared = tmp_path / ".run/DVL_Verify.run.xml"
+    idea = tmp_path / ".idea/runConfigurations/DVL_Verify.xml"
     assert wrapper.exists()
     text = wrapper.read_text(encoding="utf-8")
     assert "dvl verify --project" in text
@@ -20,14 +22,27 @@ def test_init_generates_studio_files_with_project_root_workdir(tmp_path: Path):
     run_xml = run_cfg.read_text(encoding="utf-8")
     assert "$PROJECT_DIR$" in run_xml
     assert "DVL Verify" in run_xml
+    assert shared.exists()
+    assert idea.exists()
+    assert "DVL Verify" in idea.read_text(encoding="utf-8")
+    assert str(wrapper.resolve()) in idea.read_text(encoding="utf-8")
 
 
-def test_studio_setup_write_idea_only_when_idea_exists(tmp_path: Path):
+def test_init_writes_run_config_even_when_idea_missing(tmp_path: Path):
+    assert not (tmp_path / ".idea").exists()
+    result = init_project(tmp_path)
+    assert (tmp_path / ".dvl/studio/dvl-verify.sh").exists()
+    assert (tmp_path / ".run/DVL_Verify.run.xml").exists()
+    assert (tmp_path / ".idea/runConfigurations/DVL_Verify.xml").exists()
+    assert result["studio"]["idea_run_configuration"]
+    assert result["studio"]["shared_run_configuration"]
+
+
+def test_studio_setup_refreshes_run_configuration(tmp_path: Path):
     init_project(tmp_path)
-    result = studio_setup(tmp_path, write_idea=True)
-    assert result["idea_run_configuration"] is None
-    (tmp_path / ".idea").mkdir()
-    result = studio_setup(tmp_path, write_idea=True)
     copied = tmp_path / ".idea/runConfigurations/DVL_Verify.xml"
+    copied.write_text("stale\n", encoding="utf-8")
+    result = studio_setup(tmp_path, write_idea=True)
     assert copied.exists()
+    assert "DVL Verify" in copied.read_text(encoding="utf-8")
     assert result["working_directory"] == str(tmp_path.resolve())

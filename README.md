@@ -4,7 +4,7 @@ DroidVerify Loop，简称 DVL，是给 Android 工程用的交付验收工具。
 
 它面向 Android 工程师，也面向用辅助工具改代码的个人和团队。常见问题是：代码看起来没问题，或者 Gradle 显示编译通过，合入后才发现依赖注入失败、资源缺失、界面错位、冷启动崩溃、ANR，或者其实是构建环境自己出了故障。
 
-DVL 不修改业务代码，也不改 `build.gradle`。初始化后只新增 `.dvl/` 目录。报告固定写在：
+DVL 不修改业务代码，也不改 `build.gradle`。初始化后会写入 `.dvl/`，并生成 Android Studio 运行配置。报告固定写在：
 
 ```text
 .dvl/dvl-state/07_report.md
@@ -139,17 +139,21 @@ dvl init
 
 `dvl init` 会尝试读取真实的包名和启动 Activity，写入 `.dvl/config.yaml`。如果输出里有警告，先改这份配置再继续。
 
-5. 用 Android Studio 打开这个工程，添加外部工具：
-   - Windows / Linux：`File | Settings | Tools | External Tools`
-   - macOS：`Android Studio | Settings | Tools | External Tools`
-   - Name：`DVL Verify`
-   - Program：`<工程根目录>/.dvl/studio/dvl-verify.sh`
-   - Arguments：`$ProjectFileDir$`
-   - Working directory：`$ProjectFileDir$`
+同一次初始化还会自动生成这些文件，不用再单独执行 `dvl studio-setup`，也不用手写 External Tools：
+
+- `.dvl/studio/dvl-verify.sh`：离线验收脚本
+- `.dvl/studio/external-tools.xml`：备用的 External Tools 配置
+- `.dvl/studio/DVL_Verify.run.xml`：运行配置底稿
+- `.run/DVL_Verify.run.xml`：打开工程后 Studio 能读到的共享运行配置
+- `.idea/runConfigurations/DVL_Verify.xml`：出现在 Run 按钮旁边的 `DVL Verify`
+
+如果当时还没有 `.idea/`，`dvl init` 仍会先把上述文件写好。之后用 Android Studio 打开这个工程，就能在运行配置里看到 `DVL Verify`。
+
+5. 用 Android Studio 打开这个工程。正常路径到这里就可以，不必再手工添加 Tools | External Tools。
 
 ### 使用离线版
 
-在 Android Studio 中点击 `Tools | External Tools | DVL Verify`。
+在 Android Studio 运行配置里选择 `DVL Verify`，再点 Run。
 
 也可以在工程根目录执行：
 
@@ -254,7 +258,23 @@ policy:
   max_fix_rounds: 2
 ```
 
-建议把 `.dvl/dvl-state/` 留在 `.gitignore` 里。`config.yaml` 和 `lessons.jsonl` 可以提交给团队共用。
+默认情况下，DVL 文件不进入 git。`dvl init` 会在工程 `.gitignore` 里加上独立区块，并同时写入本地 `.git/info/exclude`。这样 `git add` 不会带上这些路径，你原来的 `.gitignore` 规则也会保留：
+
+- `.dvl/`：配置、错题本、Studio 脚本、报告、截图、日志
+- `.run/DVL_Verify.run.xml`
+- `.idea/runConfigurations/DVL_Verify.xml`
+
+如果要把这些文件提交给团队，先打开跟踪：
+
+```bash
+dvl track-git
+```
+
+恢复默认忽略：
+
+```bash
+dvl untrack-git
+```
 
 设备选择顺序是：
 
@@ -301,5 +321,7 @@ dvl init
 dvl verify --mode offline
 dvl verify --mode online
 dvl verify --base main
-dvl studio-setup --write-idea
+dvl studio-setup
+dvl track-git
+dvl untrack-git
 ```

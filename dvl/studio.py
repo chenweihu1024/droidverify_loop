@@ -18,6 +18,8 @@ STUDIO_DIRNAME = "studio"
 WRAPPER_NAME = "dvl-verify.sh"
 EXTERNAL_TOOLS_NAME = "external-tools.xml"
 RUN_CONFIG_NAME = "DVL_Verify.run.xml"
+IDEA_RUN_CONFIG_NAME = "DVL_Verify.xml"
+SHARED_RUN_DIRNAME = ".run"
 
 
 def studio_dir(project_root: Path) -> Path:
@@ -75,7 +77,15 @@ def run_configuration_xml(wrapper_abs: str) -> str:
 """
 
 
-def write_studio_files(project_root: Path, write_idea: bool = False) -> dict:
+def shared_run_configuration_path(project_root: Path) -> Path:
+    return project_root / SHARED_RUN_DIRNAME / RUN_CONFIG_NAME
+
+
+def idea_run_configuration_path(project_root: Path) -> Path:
+    return project_root / ".idea" / "runConfigurations" / IDEA_RUN_CONFIG_NAME
+
+
+def write_studio_files(project_root: Path, write_idea: bool = True) -> dict:
     root = project_root.resolve()
     out = studio_dir(root)
     out.mkdir(parents=True, exist_ok=True)
@@ -88,17 +98,24 @@ def write_studio_files(project_root: Path, write_idea: bool = False) -> dict:
     tools_path = out / EXTERNAL_TOOLS_NAME
     tools_path.write_text(external_tools_xml(wrapper_abs), encoding="utf-8")
     run_path = out / RUN_CONFIG_NAME
-    run_path.write_text(run_configuration_xml(wrapper_abs), encoding="utf-8")
+    run_xml = run_configuration_xml(wrapper_abs)
+    run_path.write_text(run_xml, encoding="utf-8")
 
     written = [str(wrapper), str(tools_path), str(run_path)]
+    shared_copy = None
     idea_copy = None
-    idea_dir = root / ".idea"
-    # 只在用户明确要求且工程已有 .idea 时写入运行配置，避免擅自创建 IDE 目录。
-    if write_idea and idea_dir.is_dir():
-        dest_dir = idea_dir / "runConfigurations"
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        dest = dest_dir / "DVL_Verify.xml"
-        dest.write_text(run_configuration_xml(wrapper_abs), encoding="utf-8")
+    # `.run/` 是 Studio / IDEA 打开工程时会读取的共享运行配置，不依赖用户先生成 .idea。
+    shared_dest = shared_run_configuration_path(root)
+    shared_dest.parent.mkdir(parents=True, exist_ok=True)
+    shared_dest.write_text(run_xml, encoding="utf-8")
+    shared_copy = str(shared_dest)
+    written.append(shared_copy)
+
+    # 运行按钮旁的下拉框读取 .idea/runConfigurations。没有 .idea 时也先写好，打开工程即可用。
+    if write_idea:
+        dest = idea_run_configuration_path(root)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(run_xml, encoding="utf-8")
         idea_copy = str(dest)
         written.append(idea_copy)
 
@@ -107,6 +124,7 @@ def write_studio_files(project_root: Path, write_idea: bool = False) -> dict:
         "wrapper": wrapper_abs,
         "external_tools": str(tools_path),
         "run_configuration": str(run_path),
+        "shared_run_configuration": shared_copy,
         "idea_run_configuration": idea_copy,
         "written": written,
         "working_directory": str(root),
@@ -120,7 +138,7 @@ def write_studio_files(project_root: Path, write_idea: bool = False) -> dict:
     }
 
 
-def studio_setup(project_root: Path, write_idea: bool = False) -> dict:
+def studio_setup(project_root: Path, write_idea: bool = True) -> dict:
     root = project_root.resolve()
     if not dvl_dir(root).exists():
         raise FileNotFoundError(f"未找到 {dvl_dir(root)}，请先在工程根目录运行 dvl init")
