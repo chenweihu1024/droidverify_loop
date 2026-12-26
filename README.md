@@ -1,199 +1,195 @@
-# DroidVerify Loop 使用教程
+# DroidVerify Loop（DVL）
 
-这份说明写给第一次使用的人。你不需要先了解 DVL 内部怎么工作。
+DroidVerify Loop，简称 DVL，是给 Android 工程用的交付验收工具。改完代码之后，它根据这次改动去编译、安装、启动，并收集日志、界面控件树和截图，最后写出一份能复查的报告。
 
-DVL 有两个版本，执行检查的都是同一条命令 `dvl verify`：
+它面向 Android 工程师，也面向用辅助工具改代码的个人和团队。常见问题是：代码看起来没问题，或者 Gradle 显示编译通过，合入后才发现依赖注入失败、资源缺失、界面错位、冷启动崩溃、ANR，或者其实是构建环境自己出了故障。
 
-- **离线版**：不需要 Agent。你在 Android Studio 里点一下 DVL，它先看你这次改了哪些文件，再按风险编译，并在同一次运行里抓日志、界面控件树和截图。
-- **在线版**：给 Cursor、Claude Code、Codex 这类能跑本地命令的 Agent 用。安装方式和 iLoop 一样：你把一句话发给 Agent，之后改完 Android 代码，让它做收尾验收。
-
-Gradle 自己只能说明代码能编过。Studio 的 Run 自己只能打开应用。DVL 要回答的是：这次改动有没有把应用跑坏。缺日志、缺截图或缺控件树时，结论不能是 `PASS`。
-
-报告文件固定在：
+DVL 不修改业务代码，也不改 `build.gradle`。初始化后只新增 `.dvl/` 目录。报告固定写在：
 
 ```text
 .dvl/dvl-state/07_report.md
 ```
 
-截图说明：命令行截图和 Android Studio 截图，都是在编写本教程的电脑上真实操作后截下来的。演示环境没有连接手机，所以有设备要求的步骤会停在 `BLOCKED`。这表示运行检查还没做完，不是真机通过。
+DVL 有两个用法，执行检查的都是同一条命令 `dvl verify`：
+
+- **离线版**：不依赖对话助手。在 Android Studio 里点一下，或在终端里自己跑。
+- **Agent 版**：给能读文件、能执行本地命令的编程助手用。安装后，改完 Android 代码由它做收尾验收。
+
+两个版本最后都调用同一套本地检查流程。缺日志、缺截图或缺控件树时，结论不能是 `PASS`。
 
 ---
 
-## 开始前请确认
+## 它解决什么问题
 
-1. 电脑已安装 Python 3.10 或更高版本。在终端输入 `python3 --version`，能看到版本号即可。
-2. 你有一份 DVL 代码，以及一个 Android 工程。
-3. Android 工程根目录里通常能看到 `gradlew`、`settings.gradle` 或 `settings.gradle.kts`。
-4. 如果要做真机或模拟器检查，还需要 `adb`，以及一台已授权的手机或已启动的模拟器。
+只看代码，或只看“编译通过”，经常会漏掉这些情况：
 
-没有设备时，DVL 仍可初始化和编译，但运行检查会停在 `BLOCKED`。
+- Hilt / Dagger 绑定缺失，编译阶段不一定报错
+- R8 误删了反射或序列化要用的类
+- Manifest 合并后，启动组件对不上
+- 界面控件缺失、不可见或被挡住
+- 冷启动崩溃、ANR、主线程卡住
+- Gradle Daemon 消失、内存不足、依赖下载失败、设备掉线。这些是环境问题，不是业务代码写坏了
+
+DVL 的做法是：先看这次 `git diff` 改了什么，再按风险决定查什么，然后到真机或模拟器上取证。写代码的一方不能只凭自己的判断宣布通过。
 
 ---
 
-## 先选安装方式
+## 核心能力
 
-只选一条即可。
+- **按改动划范围**：读取当前未提交变更和未跟踪文件，识别 Activity、Fragment、Compose、布局、Manifest、Gradle、依赖、资源、LiveData、Flow、协程等风险。
+- **对着 Android 运行时取证**：使用工程自带的 `./gradlew`，以及 `adb`、logcat、界面控件树、截图。需要时再看冷启动耗时和掉帧。
+- **区分环境故障和代码故障**：遇到 `Daemon disappeared`、`OutOfMemoryError`、`Could not resolve`、设备离线等情况，记为环境阻塞，不把这类失败当成业务代码缺陷去改。
+- **独立核对证据**：验收只看同一次运行留下的文件。清单里的必验项缺证据，只能判 `PARTIAL`，不能判 `PASS`。
+- **给出可复查的结果**：报告包含 `PASS`、`FAIL`、`PARTIAL` 或 `BLOCKED`，以及截图路径和可复制的复现命令。
+- **记下踩过的坑**：典型问题写入 `.dvl/lessons.jsonl`。以后再改到同类文件，会自动补上回归检查。
 
-| 你的情况 | 选哪条 |
+---
+
+## 一次验收怎么走
+
+每次验收按固定 7 步进行。每一步先把结果写到 `.dvl/dvl-state/`，中断后可以接着看现场。
+
+```text
+1 看这次改了什么
+2 列出这次必须检查的项目
+3 编译，并区分是代码失败还是环境失败
+4 找到设备，安装新包
+5 启动应用，收集日志、控件树和截图
+6 只根据这些证据逐条判定
+7 写出报告；同一原因反复失败就停下来
+```
+
+1. **变更解析**：读取 `git diff` 和未跟踪文件。`.dvl/`、`.idea/`、构建目录不算业务改动。
+2. **验收清单**：改了界面，就要看控件树和截图；改了启动流程，就要看冷启动和 logcat；删了资源，就要确认对应页面还能打开。历史错题命中时，追加回归项。
+3. **构建检查**：执行目标变体的增量构建。Manifest、资源或界面有改动时，再跑相应的静态检查。环境故障标记为阻塞。
+4. **设备准备**：优先使用配置里指定的设备，其次是在线真机，再次是已启动的模拟器。没有在线设备时，可以自动拉起本地模拟器。设备未授权时，会提示解锁手机并允许 USB 调试。
+5. **运行取证**：清空旧日志，启动应用，按进程收集 logcat，导出界面控件树，保存截图。检查崩溃、ANR、控件是否存在且可见。
+6. **独立判定**：核对证据是否来自同一次运行、必验项是否齐全、有没有隐藏的崩溃或界面问题。
+7. **报告和止损**：写出 Markdown 报告。默认只验收、不改代码。如果打开了受限修复，同一失败原因连续出现 2 次，或总共跑满 3 轮，就停止并交给人看。
+
+没有本地业务改动时，`dvl verify` 只同步配置并启动应用，作用相当于 Gradle Sync 加 Run。报告会写明这次没有做完整验收。
+
+---
+
+## 结论怎么看
+
+| 结论 | 含义 |
 | --- | --- |
-| 不用 Agent，自己在 Android Studio 里点 | 路 1：手动安装离线版 |
-| 正在用 Cursor、Claude、Codex 等 Agent | 路 2：把一句话发给 Agent |
+| `PASS` | 必验项都有同一次运行的证据，并且没有发现失败 |
+| `FAIL` | 已经拿到失败证据，例如编译失败、崩溃或 ANR |
+| `PARTIAL` | 证据不够，不能当成通过 |
+| `BLOCKED` | 被构建环境或设备问题挡住，运行验收没有完成 |
+
+`FAIL`、`PARTIAL`、`BLOCKED` 的报告都应带有可复制的 `./gradlew` 或 `adb` 命令。
+
+退出码：
+
+- `0`：`PASS`
+- `2`：`FAIL`
+- `3`：`PARTIAL`
+- `4`：`BLOCKED`
 
 ---
 
-## 路 1：手动安装离线版（不用 Agent）
+## 离线版
 
-### 1.1 下载并安装 DVL
+![离线版示意图](docs/images/offline.jpg)
 
-1. 打开终端。
-2. 下载代码。把地址换成你拿到的仓库地址：
+离线版给不使用对话助手的人。你在 Android Studio 里点 `DVL Verify`，或在终端执行 `dvl verify --mode offline`。它不需要联网去调用模型。
+
+离线版会做这些事：
+
+- 先读这次本地改动
+- 有改动时，按风险编译，并在同一次运行里收集 logcat、界面控件树和截图
+- 检查崩溃、ANR、控件缺失或不可见
+- 缺证据时不给 `PASS`
+- 写出报告和复现命令
+- 没有业务改动时，同步配置并启动应用
+
+Gradle 自己只能说明代码能编过。Android Studio 的 Run 自己只能打开应用。离线版要回答的是：这次改动有没有把应用跑坏。
+
+### 安装离线版
+
+1. 确认已安装 Python 3.10 或更高版本：
+
+```bash
+python3 --version
+```
+
+2. 下载代码，并只安装离线版：
 
 ```bash
 git clone <DVL仓库地址>
 cd droidverify_loop
-```
-
-3. 只安装离线版：
-
-```bash
 bash install.sh --offline-only
 ```
 
-4. 如果下一步提示找不到 `dvl`，先执行：
+3. 如果终端找不到 `dvl`：
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-5. 确认安装成功：
-
-```bash
-command -v dvl
-dvl --help
-```
-
-成功时，`dvl --help` 会列出 `init`、`verify`、`install`、`mcp`、`studio-setup`。
-
-![真实截图：安装 DVL 并查看帮助](docs/images/01-install-dvl.png)
-
-![真实截图：当前 dvl --help 已包含 install](docs/images/11-dvl-help.png)
-
-![真实截图：离线安装写入 install-state，online 为 false](docs/images/12-offline-install.png)
-
-如果失败：
-
-- 提示 `python3: command not found`：先安装 Python 3.10+。
-- 提示 `dvl: command not found`：执行上面的 `export PATH=...`，或改用 `python3 -m dvl --help`。
-- 安装时报权限错误：不要用 `sudo`。继续用当前用户安装，然后把 `$HOME/.local/bin` 加进 PATH。
-
-### 1.2 在 Android 工程里生成 DVL 工具
-
-1. 进入 Android 工程根目录，不要停在 `app/` 里面：
+4. 进入 Android 工程根目录，也就是能看到 `gradlew` 的那一层，然后初始化：
 
 ```bash
 cd /path/to/your-android-app
-```
-
-2. 确认自己站对了目录：
-
-```bash
-ls
-```
-
-你应该能看到 `gradlew`。
-
-3. 初始化：
-
-```bash
 dvl init
 ```
 
-`dvl init` 会新建 `.dvl/`，不会修改 `build.gradle`。它会尝试读取真实的 `applicationId` 和启动 Activity。
+`dvl init` 会尝试读取真实的包名和启动 Activity，写入 `.dvl/config.yaml`。如果输出里有警告，先改这份配置再继续。
 
-4. 检查配置：
+5. 用 Android Studio 打开这个工程，添加外部工具：
+   - Windows / Linux：`File | Settings | Tools | External Tools`
+   - macOS：`Android Studio | Settings | Tools | External Tools`
+   - Name：`DVL Verify`
+   - Program：`<工程根目录>/.dvl/studio/dvl-verify.sh`
+   - Arguments：`$ProjectFileDir$`
+   - Working directory：`$ProjectFileDir$`
+
+### 使用离线版
+
+在 Android Studio 中点击 `Tools | External Tools | DVL Verify`。
+
+也可以在工程根目录执行：
 
 ```bash
-sed -n '1,8p' .dvl/config.yaml
+dvl verify --mode offline
 ```
 
-![真实截图：在工程根目录执行 dvl init，并查看配置](docs/images/02-dvl-init.png)
+然后打开 `.dvl/dvl-state/07_report.md`。
 
-如果输出里有 `WARNING`，或包名明显不对：打开 `.dvl/config.yaml`，改成真实包名和启动 Activity，保存后再继续。
+- 你改过代码：按这次改动做完整检查。
+- 你没有改业务代码：同步配置并启动应用。
 
-### 1.3 在 Android Studio 里手动加上 DVL
-
-1. 用 Android Studio 打开你的 Android 工程。
-2. 打开设置：
-   - Windows / Linux：`File | Settings`
-   - macOS：`Android Studio | Settings`
-3. 在左侧找到 `Tools | External Tools`。
-
-![真实截图：Android Studio 的 Settings 中 Tools | External Tools 页面](docs/images/05-studio-settings-external-tools.png)
-
-4. 点击 `+`，按下面填写：
-
-| 字段 | 填写内容 |
-| --- | --- |
-| Name | `DVL Verify` |
-| Program | `<你的工程根目录>/.dvl/studio/dvl-verify.sh` |
-| Arguments | `$ProjectFileDir$` |
-| Working directory | `$ProjectFileDir$` |
-
-5. 点击 `OK`，再点击设置窗口的 `OK`。
-
-![真实截图：Create Tool 对话框中已填入 DVL Verify 的 Program、Arguments 和 Working directory](docs/images/06-studio-create-tool.png)
-
-![真实截图：当前 External Tool 的 Program 指向 .dvl/studio/dvl-verify.sh](docs/images/15-studio-edit-tool.png)
-
-![真实截图：External Tools 列表中已经出现 DVL Verify](docs/images/07-studio-tool-listed.png)
-
-如果找不到 `dvl-verify.sh`：先回到 1.2 执行 `dvl init`。
-
-### 1.4 点击 DVL 开始检查
-
-1. 点击顶部菜单 `Tools`。
-2. 打开 `External Tools`。
-3. 点击 `DVL Verify`。
-
-![真实截图：Tools | External Tools | DVL Verify](docs/images/08-studio-tools-menu.png)
-
-![真实截图：再次打开 Tools | External Tools | DVL Verify](docs/images/16-studio-tools-menu.png)
-
-点击之后会怎样：
-
-- **你改过代码**：DVL 先读这次 git diff，再按风险编译。同一次运行里会抓 logcat、界面控件树和截图，检查崩溃、ANR、控件缺失或不可见等问题。最后写出报告和复现命令。
-- **你没有改业务代码**：行为和 Gradle Sync 加 Run 一样。DVL 先同步配置，再编译并启动应用。报告会写明“没有本地改动”，不会把这次启动说成完整验收通过。
-
-![真实截图：没有本地改动时执行 dvl verify。演示环境没有设备，所以停在同步启动，结论为 BLOCKED](docs/images/13-nodiff-verify.png)
-
-![真实截图：Studio 中实际运行 DVL Verify 后的报告开头。演示环境没有设备，结论为 BLOCKED](docs/images/09-studio-run-output.png)
-
-![真实截图：同一次 Studio 运行结束，退出码为 4](docs/images/10-studio-run-exit.png)
-
-![真实截图：当前离线包装脚本点击后，报告显示模式 offline、轮次 1](docs/images/17-studio-run-offline.png)
-
-![真实截图：当前 Studio 运行结束，退出码为 4](docs/images/18-studio-run-exit.png)
-
-完整报告仍在 `.dvl/dvl-state/07_report.md`。
-
-怎么看结果：
-
-- `PASS`：这次检查需要的证据都在，并且没有发现失败项。
-- `FAIL`：已经拿到失败证据，例如编译失败、崩溃或 ANR。
-- `PARTIAL`：证据不够，不能当成通过。
-- `BLOCKED`：环境挡住了，常见原因是没有设备，或 Gradle 环境故障。
+没有 `adb` 或设备时，编译检查仍可进行，运行检查会停在 `BLOCKED`。
 
 ---
 
-## 路 2：让 Agent 安装全部 DVL
+## Agent 版
 
-这条路需要一个能读取文件、执行本地命令的 Agent，例如 Cursor、Claude Code、Codex。只聊天、不能跑命令的窗口无法完成安装。
+![Agent 版示意图](docs/images/agent.jpg)
 
-把下面这句话发给 Agent，并把仓库地址换成你拿到的地址：
+Agent 版给 Cursor、Claude Code、Codex 这类能读文件、能执行本地命令的编程助手。它沿用“先安装说明，再按改动做收尾检查”的用法。真正执行编译、装包、取证和写报告的，仍是本地的 `dvl verify`。
 
-> 请从 \<DVL仓库地址\> 安装全部 DVL（离线版和在线版），读取仓库里的 AGENT_PROMPT.md，并把 DVL 接入 Android Studio。安装和环境检查由你完成，完成后告诉我可以直接怎么用。
+Agent 版会按你本地改过的文件做 Android 专项检查，包括：
 
-Agent 应执行的命令是：
+- Manifest、Gradle、依赖
+- Activity、Fragment、Compose、布局
+- LiveData、Flow、协程
+- logcat、截图、界面控件树、ANR
+
+如果改了工程根目录的 Gradle 配置或依赖，报告会单独标成高风险。
+
+### 安装 Agent 版
+
+这需要一个能执行本地命令的编程助手。只聊天、不能跑命令的窗口无法完成安装。
+
+把下面这句话发给它，并把仓库地址换成你拿到的地址：
+
+> 请从 \<DVL仓库地址\> 安装全部 DVL（离线版和 Agent 版），读取仓库里的 AGENT_PROMPT.md，并把 DVL 接入 Android Studio。安装和环境检查由你完成，完成后告诉我可以直接怎么用。
+
+对应命令是：
 
 ```bash
 git clone <DVL仓库地址>
@@ -202,55 +198,100 @@ bash install.sh
 dvl install --project /path/to/your-android-app
 ```
 
-![真实截图：完整安装后 online 为 true，并写出 Agent 说明书路径](docs/images/14-online-install.png)
+`bash install.sh` 会安装命令行工具，并把说明书写到本机常见目录。`dvl install --project` 会在该 Android 工程里生成配置和 Studio 脚本。
 
-装好之后：
+### 使用 Agent 版
 
-1. Android Studio 里会出现 DVL 的脚本和运行配置材料。你仍可按路 1 把 External Tools 加上，然后点击 DVL。Studio 点击始终走离线版。
-2. 在 Agent 改代码的会话里，收尾命令是：
+装好之后，改完 Android 代码，直接说：
+
+> 我改完了，按 DVL 做验收，并把报告结论和复现命令告诉我。
+
+收尾时应在工程根目录执行：
 
 ```bash
 dvl verify --mode online
 ```
 
-在线版会按你本地改过的文件做 Android 专项检查，包括 Manifest、Gradle、Activity、Fragment、Compose、LiveData、Flow、协程、logcat、截图加控件树、ANR。如果改了工程根目录的 Gradle 配置或依赖，报告会单独标成高风险。
+然后阅读 `.dvl/dvl-state/07_report.md`，把结论和复现命令告诉你。没有跑过的检查，不能写成已经验证。缺证据时不能说通过。
 
-之后你可以直接对 Agent 说：
+Android Studio 里的 `DVL Verify` 按钮始终走离线版。Agent 会话里的收尾检查走 Agent 版。
 
-> 我改完了，按 DVL 做验收，并把报告结论和复现命令告诉我。
-
----
-
-## 也可以只用命令行
-
-离线或在线装好后，都可以在 Android 工程根目录执行：
+如果宿主使用 MCP，服务命令是：
 
 ```bash
-dvl verify
+dvl mcp --project /path/to/your-android-app
 ```
 
-- Studio 脚本会带上 `--mode offline`。
-- Agent 会话应使用 `--mode online`。
-- 如果不写 `--mode`：已经安装在线版时走在线专项，否则走离线检查。
-
-![真实截图：执行 dvl verify。演示环境没有设备，所以结论是 BLOCKED](docs/images/03-dvl-verify.png)
-
-![真实截图：打开生成的 07_report.md](docs/images/04-report.png)
-
-如果提示还没有配置：先执行 `dvl init`。如果当前目录没有 `gradlew`：先回到工程根目录。
+收尾工具名是 `dvl_verify`。调用后仍要阅读返回的报告。
 
 ---
 
-## 哪些步骤需要 adb 和设备
+## 工程配置
 
-- 安装 DVL、`dvl init`、Gradle 编译检查：不需要手机。
-- 安装 APK、启动应用、抓日志、导出界面控件树、截图：需要 `adb`，以及一台已授权的手机或模拟器。
+在 Android 工程根目录执行 `dvl init` 后，配置文件是 `.dvl/config.yaml`。示例：
 
-没有设备时，请把 `BLOCKED` 理解成“还没完成运行检查”。
+```yaml
+project:
+  module: ":app"
+  variant: "debug"
+  application_id: "com.example.app"
+  launch_activity: ".MainActivity"
+
+gradle:
+  wrapper: "./gradlew"
+  extra_flags: ["--stacktrace"]
+  timeout_sec: 300
+
+device:
+  strategy: "auto"
+  preferred_serial: ""
+  auto_boot_avd: true
+  default_avd_name: ""
+  clear_data_before_test: false
+
+policy:
+  permission_level: "L1"
+  max_fix_rounds: 2
+```
+
+建议把 `.dvl/dvl-state/` 留在 `.gitignore` 里。`config.yaml` 和 `lessons.jsonl` 可以提交给团队共用。
+
+设备选择顺序是：
+
+1. 配置里指定的序列号
+2. 在线真机
+3. 已启动的模拟器
+4. 自动拉起本地模拟器
+5. 都没有时，保留构建结果，结论记为 `BLOCKED`，原因是 `ENV_DEVICE`
 
 ---
 
-## 常用命令速查
+## 权限
+
+- **L1**：默认。只验收，不改业务代码。
+- **L2**：仅在明确的编译、依赖或资源缺失时，允许在本次改动的文件里做最小修复，最多 2 轮。
+- **L3**：涉及 Manifest 权限、签名、混淆核心规则、数据库迁移或跨模块删除时，先停下来，把计划交给人确认。
+
+```bash
+dvl verify --level L2
+```
+
+---
+
+## 使用前请确认
+
+1. Python 3.10 或更高版本。
+2. 一份 DVL 代码，以及一个 Android 工程。
+3. 工程根目录里有 `gradlew`。
+4. 如果要做真机或模拟器检查，还需要 `adb`，以及一台已授权的手机或已启动的模拟器。
+
+安装 DVL、`dvl init`、Gradle 编译检查不需要手机。安装应用、启动、抓日志、导出控件树和截图需要设备。
+
+默认不会执行 `rm -rf`，不会清空无关设备数据，也不会改签名或发布配置。状态和截图只写在 `.dvl/dvl-state/`。
+
+---
+
+## 常用命令
 
 ```bash
 bash install.sh --offline-only
@@ -262,5 +303,3 @@ dvl verify --mode online
 dvl verify --base main
 dvl studio-setup --write-idea
 ```
-
-默认权限是 L1：只验收，不改业务代码。
