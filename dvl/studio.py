@@ -31,10 +31,11 @@ def wrapper_script_text() -> str:
 set -euo pipefail
 ROOT="${1:-.}"
 cd "$ROOT"
+# Studio 按钮走离线版：不依赖 Agent。没有本地改动时，verify 会退化成同步配置并启动应用。
 if command -v dvl >/dev/null 2>&1; then
-  exec dvl verify --project "$ROOT"
+  exec dvl verify --project "$ROOT" --mode offline
 fi
-exec python3 -m dvl verify --project "$ROOT"
+exec python3 -m dvl verify --project "$ROOT" --mode offline
 """
 
 

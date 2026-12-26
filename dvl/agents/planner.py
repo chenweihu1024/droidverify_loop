@@ -10,7 +10,13 @@ from __future__ import annotations
 from dvl.models import AcceptanceCheck, ChangeScope, VerifyPlan
 
 
-def plan_checks(scope: ChangeScope, lessons: list[dict], launch_activity: str, application_id: str) -> VerifyPlan:
+def plan_checks(
+    scope: ChangeScope,
+    lessons: list[dict],
+    launch_activity: str,
+    application_id: str,
+    mode: str = "offline",
+) -> VerifyPlan:
     checks: list[AcceptanceCheck] = []
     idx = 1
 
@@ -52,6 +58,21 @@ def plan_checks(scope: ChangeScope, lessons: list[dict], launch_activity: str, a
         add("Application/多进程初始化无崩溃", ["logcat"])
     if any("RecyclerView" in (f.path + f.category) or f.category == "compose" for f in scope.files):
         add("列表或 Compose 页面无明显掉帧异常（按需 gfxinfo）", ["perf"])
+
+    # 在线版按 iLoop 的“按改动取证”补 Android 专项。离线版仍做通用运行取证，但不把这些专项全部展开。
+    if mode == "online":
+        if "ACTIVITY_CHANGED" in tags:
+            add("改动的 Activity 能启动，且无 Crash/ANR", ["logcat", "ui_tree", "screenshot"])
+        if "FRAGMENT_CHANGED" in tags:
+            add("Fragment 相关页面控件可见，事务后无崩溃", ["logcat", "ui_tree", "screenshot"])
+        if "COMPOSE_CHANGED" in tags:
+            add("Compose 页面语义节点可见，无布局遮挡", ["ui_tree", "screenshot"])
+        if "LIVEDATA_CHANGED" in tags:
+            add("LiveData 更新后界面无崩溃，关键控件仍可见", ["logcat", "ui_tree"])
+        if "FLOW_CHANGED" in tags or "COROUTINE_CHANGED" in tags:
+            add("Flow/协程路径无未捕获异常或主线程卡死", ["logcat"])
+        if "PROJECT_GRADLE_CHANGED" in tags or "DEPENDENCY_CHANGED" in tags:
+            add("工程级 Gradle 或依赖变更后仍能完成增量构建", ["gradle"])
 
     recalled = []
     for lesson in lessons:

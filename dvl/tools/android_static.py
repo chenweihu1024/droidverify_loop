@@ -22,6 +22,12 @@ INIT_PATTERNS = re.compile(
     re.I,
 )
 COMPOSE_PATTERNS = re.compile(r"@Composable|setContent\s*\{|androidx\.compose", re.I)
+ACTIVITY_PATTERNS = re.compile(r"class\s+\w+Activity\b|:\s*AppCompatActivity|:\s*ComponentActivity|:\s*Activity\b")
+FRAGMENT_PATTERNS = re.compile(r"class\s+\w+Fragment\b|:\s*Fragment\b|:\s*DialogFragment\b")
+LIVEDATA_PATTERNS = re.compile(r"\bLiveData\b|\bMutableLiveData\b|\.observe\s*\(")
+FLOW_PATTERNS = re.compile(r"\bStateFlow\b|\bSharedFlow\b|\bFlow<|kotlinx\.coroutines\.flow")
+COROUTINE_PATTERNS = re.compile(r"\bsuspend\s+fun\b|\blaunch\s*\{|\basync\s*\{|Dispatchers\.|viewModelScope|lifecycleScope")
+DEPENDENCY_PATTERNS = re.compile(r"implementation\s*[\(\"']|api\s*[\(\"']|kapt\s*[\(\"']|libs\.")
 
 
 def classify_file(path: str, content: str, deleted: bool = False) -> tuple[str, list[str]]:
@@ -34,6 +40,11 @@ def classify_file(path: str, content: str, deleted: bool = False) -> tuple[str, 
         tags.append("MANIFEST_CHANGED")
     elif lower.endswith((".gradle", ".gradle.kts")) or lower.endswith("libs.versions.toml"):
         category = "gradle"
+        # 工程根上的 Gradle / 版本目录会影响所有模块，在线验收要单独标成高风险。
+        if "/" not in p or lower in {"build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "gradle/libs.versions.toml"}:
+            tags.append("PROJECT_GRADLE_CHANGED")
+        if DEPENDENCY_PATTERNS.search(content) or lower.endswith("libs.versions.toml"):
+            tags.append("DEPENDENCY_CHANGED")
     elif "proguard" in lower or lower.endswith(("r8-rules.pro", "consumer-rules.pro")):
         category = "r8"
         tags.append("REFLECTION_OR_SERIALIZATION")
@@ -62,6 +73,21 @@ def classify_file(path: str, content: str, deleted: bool = False) -> tuple[str, 
         tags.append("MULTIPROCESS_OR_INIT")
     if category in {"compose", "layout"}:
         tags.append("UI_CHANGED")
+    if ACTIVITY_PATTERNS.search(blob) or lower.endswith("activity.kt") or lower.endswith("activity.java"):
+        tags.append("ACTIVITY_CHANGED")
+        tags.append("UI_CHANGED")
+    if FRAGMENT_PATTERNS.search(blob) or lower.endswith("fragment.kt") or lower.endswith("fragment.java"):
+        tags.append("FRAGMENT_CHANGED")
+        tags.append("UI_CHANGED")
+    if COMPOSE_PATTERNS.search(blob):
+        tags.append("COMPOSE_CHANGED")
+        tags.append("UI_CHANGED")
+    if LIVEDATA_PATTERNS.search(blob):
+        tags.append("LIVEDATA_CHANGED")
+    if FLOW_PATTERNS.search(blob):
+        tags.append("FLOW_CHANGED")
+    if COROUTINE_PATTERNS.search(blob):
+        tags.append("COROUTINE_CHANGED")
     if deleted and category == "resource":
         tags.append("RESOURCE_DELETED")
 

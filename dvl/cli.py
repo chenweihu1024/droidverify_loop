@@ -1,4 +1,4 @@
-"""CLI：dvl init / dvl verify / dvl mcp / dvl studio-setup。"""
+"""CLI：dvl init / verify / install / mcp / studio-setup。"""
 
 from __future__ import annotations
 
@@ -7,8 +7,11 @@ import json
 import sys
 from pathlib import Path
 
+from dvl.config import config_path
 from dvl.init_cmd import init_project
+from dvl.install import install_dvl
 from dvl.mcp_server import serve_stdio
+from dvl.mode import resolve_mode
 from dvl.state_machine import StateMachine
 from dvl.studio import studio_setup
 
@@ -20,11 +23,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_init = sub.add_parser("init", help="在 Android 工程根目录生成 .dvl/config.yaml")
     p_init.add_argument("--project", default=".", help="工程根目录")
 
-    p_verify = sub.add_parser("verify", help="按 7 步状态机跑一轮 L1 验收")
+    p_verify = sub.add_parser("verify", help="按本次 git diff 跑验收；无改动时同步并启动")
     p_verify.add_argument("--project", default=".", help="工程根目录")
     p_verify.add_argument("--base", default="HEAD", help="git diff 基线，默认 HEAD（未提交变更）")
     p_verify.add_argument("--level", default=None, help="L1 / L2 / L3，默认读配置")
     p_verify.add_argument("--fresh", action="store_true", help="忽略上次 loop 状态，重新计数")
+    p_verify.add_argument(
+        "--mode",
+        default="auto",
+        choices=["auto", "offline", "online"],
+        help="offline=Studio 离线验收；online=Agent 在线专项；auto=装过在线版则 online",
+    )
+
+    p_install = sub.add_parser("install", help="安装 CLI，并按需写入在线版 Agent 说明书")
+    p_install.add_argument("--source", default=".", help="DVL 仓库根目录")
+    p_install.add_argument("--home", default=None, help="安装目标家目录，默认当前用户")
+    p_install.add_argument("--project", default=None, help="同时初始化的 Android 工程根目录")
+    p_install.add_argument("--offline-only", action="store_true", help="只装离线 CLI，不写 Agent 说明书")
+    p_install.add_argument("--skip-pip", action="store_true", help="跳过 pip install，供已安装环境或测试使用")
 
     p_mcp = sub.add_parser("mcp", help="以 Content-Length 帧的 stdio MCP Server 提供工具")
     p_mcp.add_argument("--project", default=".", help="默认工程根目录")
@@ -49,12 +65,17 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "verify":
         root = Path(args.project)
+        # 点击 DVL 时若还没配置，先同步配置，行为对齐 Gradle Sync。
+        if not config_path(root).exists():
+            init_project(root)
+        home = Path.home()
+        mode = resolve_mode(None if args.mode == "auto" else args.mode, home=home)
         machine = StateMachine(root)
         if args.fresh:
             loop = machine.state / "loop.json"
             if loop.exists():
                 loop.unlink()
-        verdict = machine.run(base=args.base, level=args.level, resume=not args.fresh)
+        verdict = machine.run(base=args.base, level=args.level, resume=not args.fresh, mode=mode)
         report = machine.state / "07_report.md"
         print(report.read_text(encoding="utf-8") if report.exists() else json.dumps(verdict, ensure_ascii=False, indent=2))
         status = verdict.get("status")
@@ -65,6 +86,16 @@ def main(argv: list[str] | None = None) -> int:
         if status == "BLOCKED":
             return 4
         return 2
+    if args.cmd == "install":
+        result = install_dvl(
+            source=Path(args.source),
+            home=Path(args.home) if args.home else None,
+            project=Path(args.project) if args.project else None,
+            offline_only=args.offline_only,
+            skip_pip=args.skip_pip,
+        )
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
     if args.cmd == "mcp":
         serve_stdio(Path(args.project))
         return 0

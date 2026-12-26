@@ -12,6 +12,22 @@ from dvl.runner import CommandRunner
 from dvl.tools.android_static import classify_file
 from dvl.models import ChangeScope, ChangedFile
 
+# 这些路径是 DVL / Studio 自己写下的，不算业务改动。否则刚 init 完再点 DVL，会被误判成“有 diff”。
+_TOOLING_PREFIXES = (".dvl/", ".idea/", ".gradle/")
+
+
+def is_tooling_path(path: str) -> bool:
+    p = path.replace("\\", "/")
+    if p.startswith("./"):
+        p = p[2:]
+    if p in {".gitignore", ".dvl", ".idea", ".gradle"}:
+        return True
+    if p.startswith(_TOOLING_PREFIXES):
+        return True
+    if p == "build" or p.startswith("build/") or "/build/" in f"/{p}/":
+        return True
+    return False
+
 
 class GitTool:
     def __init__(self, runner: CommandRunner, project_root: Path):
@@ -37,6 +53,8 @@ class GitTool:
             parts = line.split("\t")
             status = parts[0][0]
             path = parts[-1]
+            if is_tooling_path(path):
+                continue
             files.append(self._to_changed(path, status))
             seen.add(path)
 
@@ -47,7 +65,7 @@ class GitTool:
                     continue
                 path = line[3:].strip()
                 # `.dvl/` 与 init 写入的 gitignore 行不是业务变更，避免污染风险标签。
-                if path in seen or path.startswith(".dvl/") or path == ".gitignore":
+                if path in seen or is_tooling_path(path):
                     continue
                 files.append(self._to_changed(path, "?"))
                 seen.add(path)

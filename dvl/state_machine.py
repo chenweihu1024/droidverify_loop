@@ -65,7 +65,8 @@ class StateMachine:
         self.state = state_dir(self.project_root)
         self.state.mkdir(parents=True, exist_ok=True)
 
-    def run(self, base: str = "HEAD", level: str | None = None, resume: bool = True) -> dict[str, Any]:
+    def run(self, base: str = "HEAD", level: str | None = None, resume: bool = True, mode: str = "offline") -> dict[str, Any]:
+        self.mode = "online" if mode == "online" else "offline"
         level = normalize_level(level, self.config["policy"]["permission_level"])
         loop_path = self.state / "loop.json"
         loop = {"round": 0, "hashes": [], "run_id": _now_id()}
@@ -167,6 +168,9 @@ class StateMachine:
         runtime_dir.mkdir(parents=True, exist_ok=True)
 
         scope = self._step1_change(run_id, base)
+        # 没有本地改动时，点击 DVL 应等同 Gradle Sync + Run：同步配置并启动，不做一次“空验收 PASS”。
+        if not scope.files:
+            return self._sync_and_launch(run_id, scope)
         # L3 不在这里短路整次验收：只读取证仍然有价值。高风险只阻止后续自动改代码。
         self._step2_plan(run_id, scope)
         build = self._step3_build(run_id, scope)
@@ -197,6 +201,100 @@ class StateMachine:
         evidence = ReadOnlyEvidence(self.state)
         verdict_obj = verify(evidence, run_id, round_no, repro)
         payload = to_dict(verdict_obj)
+        payload["mode"] = self.mode
+        high_risk = [t for t in scope.risk_tags if t in {"PROJECT_GRADLE_CHANGED", "DEPENDENCY_CHANGED", "MANIFEST_CHANGED", "MULTIPROCESS_OR_INIT"}]
+        if high_risk:
+            payload.setdefault("notes", [])
+            payload["notes"] = list(payload.get("notes") or []) + [
+                "高风险改动: " + ", ".join(high_risk) + "。工程级 Gradle、依赖、Manifest 或初始化变更需要额外确认构建与启动证据。"
+            ]
+        _write_json(self.state / "06_verdict.json", payload)
+        self._step7_close(payload, scope)
+        return payload
+
+    def _sync_and_launch(self, run_id: str, scope) -> dict[str, Any]:
+        """无 diff 时只同步并启动。Gradle 成功只说明能编过，启动成功只说明能打开。"""
+        self._step2_plan(run_id, scope)
+        build = self._step3_build(run_id, scope)
+        repro = build.get("repro_command") or "./gradlew assembleDebug --stacktrace"
+        if not build.get("success"):
+            status = "BLOCKED" if build.get("blocked_env") else "FAIL"
+            payload = {
+                "run_id": run_id,
+                "round": 1,
+                "status": status,
+                "blocker_type": "ENV_GRADLE" if build.get("blocked_env") else "BUILD",
+                "next_action": "ESCALATE" if build.get("blocked_env") else "FIX",
+                "error_signature_hash": "sync-build-failed",
+                "repro_command": repro,
+                "checks": [{
+                    "id": "sync-build",
+                    "requirement": "无本地改动时同步并构建",
+                    "evidence_type": ["gradle"],
+                    "result": "FAIL" if status == "FAIL" else "BLOCKED",
+                    "reason": "没有本地改动，但同步/构建失败。",
+                }],
+                "summary": "没有本地改动，但同步/构建失败。",
+                "mode": self.mode,
+            }
+            _write_json(self.state / "06_verdict.json", payload)
+            self._step7_close(payload, scope)
+            return payload
+
+        device = self._step4_device(run_id, build)
+        launched = False
+        if device.get("ok"):
+            # 无改动时只启动，等同 Studio 的 Run；不把这次启动冒充成一次完整验收取证。
+            adb = AdbTool(self.runner, self.config, sleeper=self.sleeper)
+            component = self._component()
+            launch = adb.launch_and_capture_log(
+                device["serial"],
+                self.config["project"]["application_id"],
+                component,
+            )
+            launched = launch.get("launch_code") == 0 and not launch.get("crash")
+            repro = f"adb -s {device['serial']} shell am start -n {component}"
+            if launch.get("crash"):
+                status = "FAIL"
+                blocker = "RUNTIME"
+            elif launched:
+                status = "PASS"
+                blocker = "NONE"
+            else:
+                status = "FAIL"
+                blocker = "RUNTIME"
+        else:
+            status = "BLOCKED"
+            blocker = "ENV_DEVICE"
+        payload = {
+            "run_id": run_id,
+            "round": 1,
+            "status": status,
+            "blocker_type": blocker,
+            "next_action": "READY" if status == "PASS" else ("FIX" if status == "FAIL" else "ESCALATE"),
+            "error_signature_hash": None if status == "PASS" else ("sync-launch-failed" if status == "FAIL" else "sync-no-device"),
+            "repro_command": repro,
+            "checks": [
+                {
+                    "id": "sync-launch",
+                    "requirement": "无本地改动：同步配置并启动应用",
+                    "evidence_type": ["gradle"],
+                    "result": "PASS" if status == "PASS" else status,
+                    "reason": "没有本地改动，已按 Gradle Sync + Run 同步并启动。" if status == "PASS" else (
+                        "构建已完成，但启动失败或发生崩溃。" if status == "FAIL" else "构建已完成，但没有可用设备，未能启动应用。"
+                    ),
+                }
+            ],
+            "summary": (
+                "没有本地改动，已按 Gradle Sync + Run 同步并启动。"
+                if status == "PASS"
+                else ("构建已完成，但启动失败或发生崩溃。" if status == "FAIL" else "构建已完成，但没有可用设备，未能启动应用。")
+            ),
+            "mode": self.mode,
+            "notes": [
+                "本次没有检测到业务代码改动，因此只同步配置并启动应用，没有做完整运行验收。"
+            ],
+        }
         _write_json(self.state / "06_verdict.json", payload)
         self._step7_close(payload, scope)
         return payload
@@ -227,9 +325,13 @@ class StateMachine:
             lessons,
             self.config["project"]["launch_activity"],
             self.config["project"]["application_id"],
+            mode=self.mode,
         )
         payload = to_dict(plan)
         payload["run_id"] = run_id
+        payload["mode"] = self.mode
+        high_risk = [t for t in scope.risk_tags if t in {"PROJECT_GRADLE_CHANGED", "DEPENDENCY_CHANGED", "MANIFEST_CHANGED", "MULTIPROCESS_OR_INIT"}]
+        payload["high_risk"] = high_risk
         _write_json(self.state / "02_verify_plan.json", payload)
         _write_json(self.state / "progress.json", {"run_id": run_id, "step": 2})
         return plan
@@ -362,5 +464,5 @@ class StateMachine:
         _write_json(self.state / "progress.json", {"run_id": verdict.get("run_id"), "step": 7})
 
     def _write_report(self, verdict: dict) -> None:
-        md = render_markdown(verdict, self.state)
+        md = render_markdown(verdict, self.state, extra={"mode": self.mode})
         (self.state / "07_report.md").write_text(md, encoding="utf-8")

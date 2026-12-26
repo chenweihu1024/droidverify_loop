@@ -158,8 +158,15 @@ class McpApp:
         return handler[name]()
 
     def _verify(self, project: Path, arguments: dict) -> dict:
+        from dvl.mode import resolve_mode
+
         machine = StateMachine(project, runner=self.runner)
-        verdict = machine.run(base=arguments.get("base", "HEAD"), level=arguments.get("level"))
+        # MCP 由 Agent 宿主调用，按在线版专项清单验收。
+        verdict = machine.run(
+            base=arguments.get("base", "HEAD"),
+            level=arguments.get("level"),
+            mode=resolve_mode(arguments.get("mode") or "online"),
+        )
         report = state_dir(project) / "07_report.md"
         return {
             "verdict": verdict,

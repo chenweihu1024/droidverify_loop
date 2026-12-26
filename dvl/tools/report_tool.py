@@ -16,22 +16,29 @@ def render_markdown(verdict: dict[str, Any], evidence_dir: Path, extra: dict[str
         f"# DVL 验收报告 `{verdict.get('run_id', '')}`",
         "",
         f"- 结论: **{verdict.get('status')}**",
+        f"- 模式: `{verdict.get('mode') or extra.get('mode') or 'offline'}`",
         f"- 阻塞类型: `{verdict.get('blocker_type')}`",
         f"- 轮次: {verdict.get('round')}",
         f"- 下一步: `{verdict.get('next_action')}`",
         f"- 错误指纹: `{verdict.get('error_signature_hash')}`",
         "",
-        "## 复现命令",
-        "",
-        "```bash",
-        verdict.get("repro_command") or extra.get("repro_command") or "# 无",
-        "```",
-        "",
-        "## 逐项核对",
-        "",
     ]
+    if verdict.get("summary"):
+        lines.extend([f"- 摘要: {verdict.get('summary')}", ""])
+    lines.extend(
+        [
+            "## 复现命令",
+            "",
+            "```bash",
+            verdict.get("repro_command") or extra.get("repro_command") or "# 无",
+            "```",
+            "",
+            "## 逐项核对",
+            "",
+        ]
+    )
     for check in verdict.get("checks") or []:
-        lines.append(f"### {check.get('id')} — {check.get('result')}")
+        lines.append(f"### {check.get('id')} — {check.get('result') or check.get('status')}")
         lines.append("")
         lines.append(f"- 要求: {check.get('requirement')}")
         lines.append(f"- 证据类型: {', '.join(check.get('evidence_type') or [])}")

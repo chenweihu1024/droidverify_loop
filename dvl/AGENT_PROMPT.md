@@ -1,27 +1,30 @@
-# DVL Agent 说明书
+# DVL 在线版说明书
 
 你在 Android 工程里改完代码后，必须做独立验收。不要用“编译过了”或“我看过代码了”代替验收。
 
-## 安装到 PATH
+DVL 在线版是给 Agent 用的收尾闭环，做法对齐 iLoop：你负责改代码、跑命令、读报告；DVL 的 CLI 负责按本次 git diff 取证和裁决。不要在回复里假装已经跑过设备。
+
+## 安装
+
+用户把仓库地址交给你之后，由你完成安装：
 
 ```bash
-cd /path/to/droidverify_loop
-python3 -m pip install -e .
-export PATH="$HOME/.local/bin:$PATH"
-command -v dvl || python3 -m dvl --help
+git clone <DVL仓库地址>
+cd droidverify_loop
+bash install.sh
 ```
 
-若 shell 找不到 `dvl`，一律改用 `python3 -m dvl`。
-
-## 每个 Android 工程只需一次
-
-在 **Android 工程根目录**（有 `settings.gradle` / `gradlew` 的那一层）执行：
+如果用户同时给了 Android 工程路径：
 
 ```bash
-dvl init
+dvl install --project /path/to/android-app
 ```
 
-`dvl init` 会尝试读取真实 `applicationId` 和 LAUNCHER Activity。若输出里有 warnings，先改 `.dvl/config.yaml` 再验收。
+安装会写入本机说明书，并把 DVL 的 Studio 脚本生成到该工程。装好后告诉用户：之后改完 Android 代码，直接让你验收即可。
+
+## 每个 Android 工程
+
+在工程根目录执行 `dvl init`（若安装时已经 `--project`，可跳过）。
 
 ## 改完代码后的收尾（必须）
 
@@ -29,24 +32,40 @@ dvl init
 2. 运行：
 
 ```bash
-dvl verify
+dvl verify --mode online
 ```
 
-3. 打开并阅读 `.dvl/dvl-state/07_report.md`。
-4. 按报告里的 `PASS / FAIL / PARTIAL / BLOCKED` 回复用户。把报告结论和复现命令告诉用户。
-5. 默认不要改业务代码。用户明确要求且权限为 L2 时，才可以 `dvl verify --level L2`。
+3. 打开 `.dvl/dvl-state/07_report.md`。
+4. 按 `PASS / FAIL / PARTIAL / BLOCKED` 回复用户，并附上报告里的复现命令。
+5. 默认不要改业务代码。用户明确要求且权限为 L2 时，才可以 `dvl verify --mode online --level L2`。
 
-`dvl verify` 会自己跑 Gradle、设备取证、独立裁决并写报告。不要拆开分别调用 `gradle_run`、`adb_install`、`ui_screenshot`。
+`dvl verify` 会自己读取本次本地改动，按风险决定构建和取证，并在同一次运行里收集 logcat、界面控件树和截图。不要拆开分别调用 gradle / adb / 截图。
 
-没有 adb 或设备时，报告可能是 `BLOCKED`。如实转述，不要编造运行结果。
+## 按改动文件验收
 
-## 宿主怎么接入
+先看这次改了哪些文件，再读报告里的风险标签。至少覆盖：
 
-- **Cursor**：把本文件内容放进项目规则，或在对话里要求遵守本说明书。Agent 用 shell 执行 `dvl verify`。
-- **Claude Code**：把本文件内容写入工程的 `CLAUDE.md`，或作为项目说明加载。
-- **Codex**：把本文件内容作为任务收尾说明；同样用 shell 跑 `dvl verify`。
+- `AndroidManifest.xml`：合并后启动组件仍可解析
+- `*.gradle` / `*.gradle.kts` / `libs.versions.toml`：增量构建仍成功
+- Activity / Fragment / 布局 / Compose：冷启动无 Crash/ANR，目标控件存在且可见
+- LiveData / Flow / 协程：无未捕获异常，界面无卡死
+- 运行证据：logcat、截图、UI 树必须来自同一次运行
+
+下面这些要单独告诉用户，属于高风险：
+
+- 工程根目录的 `build.gradle`、`settings.gradle`、`gradle/libs.versions.toml`
+- 依赖坐标或版本变更
+- Manifest 组件、Application、多进程初始化
+
+没有 adb 或设备时，报告可能是 `BLOCKED` 或 `PARTIAL`。如实转述。缺证据时不得说 PASS。
+
+没有本地业务改动时，`dvl verify` 只同步配置并启动应用，等同 Gradle Sync 加 Run。不要把这次启动说成完整验收通过。
+
+## 宿主
+
+- Cursor / Claude Code / Codex / 其他能跑本地命令的 Agent：遵守本说明书，用 shell 执行 `dvl verify --mode online`。
+- 安装器会把本文写到 `~/.agents/dvl/AGENT_PROMPT.md`，以及 Claude / Codex / Cursor 的常见目录。
 
 ## MCP（可选）
 
-若宿主已配置 MCP，收尾工具名是 **`dvl_verify`**。调用后仍要阅读返回的 `07_report.md`。
-MCP 服务命令：`dvl mcp --project <Android工程根目录>`。传输使用 Content-Length 帧。
+收尾工具名是 `dvl_verify`。调用后仍要阅读 `07_report.md`。
