@@ -12,10 +12,14 @@ from typing import Any
 
 def render_markdown(verdict: dict[str, Any], evidence_dir: Path, extra: dict[str, Any] | None = None) -> str:
     extra = extra or {}
+    status = verdict.get("status")
+    status_label = f"**{status}**"
+    if status == "FAIL":
+        status_label = "**FAIL（阻塞）**"
     lines = [
         f"# DVL 验收报告 `{verdict.get('run_id', '')}`",
         "",
-        f"- 结论: **{verdict.get('status')}**",
+        f"- 结论: {status_label}",
         f"- 模式: `{verdict.get('mode') or extra.get('mode') or 'offline'}`",
         f"- 阻塞类型: `{verdict.get('blocker_type')}`",
         f"- 轮次: {verdict.get('round')}",
@@ -24,6 +28,18 @@ def render_markdown(verdict: dict[str, Any], evidence_dir: Path, extra: dict[str
         f"- Diff 指纹: `{verdict.get('diff_fingerprint')}`",
         "",
     ]
+    fail_checks = [
+        check
+        for check in (verdict.get("checks") or [])
+        if (check.get("result") or check.get("status")) == "FAIL"
+    ]
+    if fail_checks:
+        lines.extend(["## 阻塞 FAIL 项", ""])
+        for check in fail_checks:
+            lines.append(f"> **FAIL（阻塞）** `{check.get('id')}` — {check.get('requirement')}")
+            lines.append(f"> 原因: {check.get('reason')}")
+            lines.append(">")
+        lines.append("")
     gate = verdict.get("gate") or extra.get("gate")
     if gate:
         lines.extend(
@@ -48,7 +64,10 @@ def render_markdown(verdict: dict[str, Any], evidence_dir: Path, extra: dict[str
     )
     for check in verdict.get("checks") or []:
         result = check.get("result") or check.get("status")
-        lines.append(f"### {check.get('id')} — {result}")
+        heading = f"{check.get('id')} — {result}"
+        if result == "FAIL":
+            heading = f"**FAIL（阻塞）** {check.get('id')}"
+        lines.append(f"### {heading}")
         lines.append("")
         lines.append(f"- 要求: {check.get('requirement')}")
         lines.append(f"- 证据类型: {', '.join(check.get('evidence_type') or [])}")

@@ -51,7 +51,52 @@ def collect_impact(project_root: Path, base: str = "HEAD", runner: CommandRunner
         "pages": pages,
         "unit_tests": find_unit_test_files(project_root),
         "production_changed": production_code_changed([f.path for f in scope.files]),
+        "uncommitted": True,
+        "impact_slices": slice_impact(scope),
     }
+
+
+SLICE_FOCUS = {
+    "ACTIVITY_CHANGED": ("activity", "Activity 启动、生命周期、返回栈、界面和崩溃"),
+    "FRAGMENT_CHANGED": ("fragment", "Fragment 页面、事务、控件可见性和崩溃"),
+    "COMPOSE_CHANGED": ("compose", "Compose 语义节点、布局遮挡和重组"),
+    "LIVEDATA_CHANGED": ("livedata", "LiveData 更新后的界面和崩溃"),
+    "FLOW_CHANGED": ("flow", "Flow 收集、取消和界面更新"),
+    "COROUTINE_CHANGED": ("coroutine", "协程取消、泄漏、异常和主线程卡死"),
+    "MANIFEST_CHANGED": ("manifest", "组件注册、exported、permission 和启动组件"),
+    "UI_CHANGED": ("ui", "布局、控件可见性和截图"),
+    "DI_CHANGED": ("di", "依赖注入绑定和启动初始化"),
+    "PROJECT_GRADLE_CHANGED": ("gradle", "工程级构建和依赖解析"),
+    "DEPENDENCY_CHANGED": ("dependency", "依赖坐标、版本和构建结果"),
+    "MULTIPROCESS_OR_INIT": ("init", "Application 和多进程初始化"),
+    "RESOURCE_DELETED": ("resource", "被删资源对应页面和 Resources.NotFound"),
+    "REFLECTION_OR_SERIALIZATION": ("r8", "反射、序列化和 R8 keep"),
+}
+
+
+def slice_impact(scope) -> list[dict]:
+    """按未提交改动给出影响面切片，供 Agent 再做推理，不代替 Agent 判断。"""
+    files_by_tag: dict[str, list[str]] = {tag: [] for tag in SLICE_FOCUS}
+    for changed in scope.files:
+        for tag in changed.risk_tags or []:
+            if tag in files_by_tag and changed.path not in files_by_tag[tag]:
+                files_by_tag[tag].append(changed.path)
+    slices: list[dict] = []
+    for tag, (kind, focus) in SLICE_FOCUS.items():
+        paths = files_by_tag.get(tag) or []
+        if not paths and tag not in (scope.risk_tags or []):
+            continue
+        if not paths:
+            paths = [f.path for f in scope.files]
+        slices.append(
+            {
+                "kind": kind,
+                "risk_tag": tag,
+                "files": paths,
+                "focus": focus,
+            }
+        )
+    return slices
 
 
 def collect_status(project_root: Path, base: str = "HEAD", runner: CommandRunner | None = None) -> dict[str, Any]:

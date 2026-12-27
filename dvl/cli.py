@@ -16,6 +16,7 @@ from dvl.mcp_server import serve_stdio
 from dvl.mode import resolve_mode
 from dvl.state_machine import StateMachine
 from dvl.studio import studio_setup
+from dvl.tools.report_open import open_verification_report, run_report_path
 from dvl.update import update_dvl
 
 
@@ -107,7 +108,9 @@ def main(argv: list[str] | None = None) -> int:
         home = Path.home()
         mode = resolve_mode(None if args.mode == "auto" else args.mode, home=home)
         machine = StateMachine(root)
-        if args.fresh:
+        offline = mode == "offline"
+        fresh = bool(args.fresh) or offline
+        if fresh:
             for name in ("loop.json", "l2_l3_repair.json", "repair_brief.md"):
                 path = machine.state / name
                 if path.exists():
@@ -115,12 +118,18 @@ def main(argv: list[str] | None = None) -> int:
         verdict = machine.run(
             base=args.base,
             level=args.level,
-            resume=not args.fresh,
+            resume=not fresh,
             mode=mode,
             agent_model=args.agent_model,
         )
         report = machine.state / "07_report.md"
         print(report.read_text(encoding="utf-8") if report.exists() else json.dumps(verdict, ensure_ascii=False, indent=2))
+        if offline:
+            run_report = run_report_path(machine.state, str(verdict.get("run_id") or ""))
+            target = run_report if run_report.exists() else report
+            opened = open_verification_report(target)
+            if not opened.get("opened"):
+                print(f"报告路径: {opened['path']}")
         status = verdict.get("status")
         if status == "PASS":
             return 0

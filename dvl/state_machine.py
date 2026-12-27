@@ -36,6 +36,7 @@ from dvl.tools.page_targets import collect_page_targets
 from dvl.tools.perf_tool import PerfTool
 from dvl.tools.playbook_store import PlaybookStore
 from dvl.tools.fix_advice import enrich_verdict, extract_gradle_errors
+from dvl.tools.report_open import run_report_path
 from dvl.tools.report_tool import render_markdown
 from dvl.tools.ui_tool import UiTool
 from dvl.tools.unit_tests import find_unit_test_files, judge_test_log, production_code_changed
@@ -88,6 +89,9 @@ class StateMachine:
         if agent_model:
             self.agent_model = agent_model
         level = normalize_level(level, self.config["policy"]["permission_level"])
+        # 离线配置工具版一次运行只给一个结果，不续跑上次 loop，也不进入修复重试。
+        if self.mode == "offline":
+            resume = False
         loop_path = self.state / "loop.json"
         loop = {"round": 0, "hashes": [], "run_id": _now_id()}
         if resume and loop_path.exists():
@@ -105,7 +109,8 @@ class StateMachine:
         verdict = self._run_once(run_id=run_id, round_no=loop["round"], base=base, level=level)
         last_verdict = verdict
         hashes = list(loop.get("hashes") or [])
-        if not repair_enabled:
+        # 多次运行和熔断循环只属于 Agent 版。离线一次运行就是最终结果。
+        if self.mode == "online" and not repair_enabled:
             breaker = check_circuit_breaker(
                 verdict.get("error_signature_hash"),
                 hashes,
@@ -672,3 +677,6 @@ class StateMachine:
         _write_json(self.state / "06_verdict.json", verdict)
         md = render_markdown(verdict, self.state, extra={"mode": self.mode})
         (self.state / "07_report.md").write_text(md, encoding="utf-8")
+        run_path = run_report_path(self.state, str(verdict.get("run_id") or ""))
+        run_path.parent.mkdir(parents=True, exist_ok=True)
+        run_path.write_text(md, encoding="utf-8")
