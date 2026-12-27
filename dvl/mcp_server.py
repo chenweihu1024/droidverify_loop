@@ -209,7 +209,7 @@ def handle_rpc(app: McpApp, msg: dict) -> dict | None:
             {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "droidverify-loop", "version": "0.1.6"},
+                "serverInfo": {"name": "droidverify-loop", "version": "0.1.5"},
             },
         )
     if method == "notifications/initialized":
