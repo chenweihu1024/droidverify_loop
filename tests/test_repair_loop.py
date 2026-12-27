@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 from dvl.agents.repair_agent import resolve_current_model
+from dvl.agents.repair_login import build_login_prompt, looks_like_login_required
 from dvl.models import CommandResult
 from dvl.state_machine import StateMachine
 from dvl.tools.build_log import preserve_build_log
@@ -235,3 +236,148 @@ def test_l1_does_not_spawn_repair(tmp_path: Path):
     assert spawned["n"] == 0
     assert activity.read_text(encoding="utf-8") == broken
     assert verdict["status"] == "FAIL"
+
+
+def test_login_required_message_is_detected():
+    assert looks_like_login_required("Error: not logged in. Run `agent login` first.")
+    assert looks_like_login_required("", "required `agent login` first")
+    prompt = build_login_prompt(cli="agent", interactive=True, rerun_required=False)
+    assert "agent login" in prompt
+    assert "cancel" in prompt
+    noninteractive = build_login_prompt(cli="cursor-agent", interactive=False, rerun_required=False)
+    assert "不是交互终端" in noninteractive
+    assert "agent login" in noninteractive
+
+
+def _login_project(tmp_path: Path):
+    project = _copy_fixture(tmp_path)
+    activity = project / "app/src/main/java/com/example/app/MainActivity.kt"
+    _mark_broken(activity)
+    apk_dir = project / "app/build/outputs/apk/debug"
+    apk_dir.mkdir(parents=True)
+    (apk_dir / "app-debug.apk").write_bytes(b"fake")
+    runner = _happy_runner(project)
+    runner.handlers = [(pred, handler) for pred, handler in runner.handlers if not pred(["./gradlew", "assembleDebug"])]
+    calls = {"n": 0}
+    runner.on(argv_has("gradlew"), _online_gradle(project, activity, True, calls))
+    return project, activity, runner
+
+
+def test_not_logged_in_shows_prompt_and_does_not_mark_repairs_done(tmp_path: Path):
+    project, activity, runner = _login_project(tmp_path)
+    prompts = []
+
+    def repair(request):
+        return {
+            "spawned": False,
+            "ok": False,
+            "login_required": True,
+            "cli": "agent",
+            "reason": "修复 Agent 尚未登录",
+            "model": request.get("model"),
+        }
+
+    def wait_login(ctx):
+        prompts.append(ctx.get("prompt") or "")
+        return {"ok": False, "cancelled": False, "prompt": ctx.get("prompt"), "interactive": False}
+
+    machine = StateMachine(
+        project,
+        runner=runner,
+        sleeper=lambda _s: None,
+        repair_agent=repair,
+        agent_model="host-model",
+        login_wait_fn=wait_login,
+    )
+    verdict = machine.run(level="L2", resume=False, mode="online")
+    assert prompts
+    assert "agent login" in prompts[0]
+    assert "dvl-height-fixed" not in activity.read_text(encoding="utf-8")
+    assert not verdict["repair"]["fixed"]
+    assert verdict["repair"]["started"] is False
+    assert verdict["repair"]["login"]["required"] is True
+    assert verdict["repair"]["login"]["completed"] is False
+    report = (project / ".dvl/dvl-state/07_report.md").read_text(encoding="utf-8")
+    assert "修复未开始，因为登录没有完成" in report
+    assert "问题没有被修复" in report
+    assert "已修复" in report
+
+
+def test_repair_continues_after_login(tmp_path: Path):
+    project, activity, runner = _login_project(tmp_path)
+    state = {"logged_in": False, "repairs": 0}
+
+    def repair(request):
+        if not state["logged_in"]:
+            return {
+                "spawned": False,
+                "ok": False,
+                "login_required": True,
+                "cli": "agent",
+                "reason": "修复 Agent 尚未登录",
+                "model": request.get("model"),
+            }
+        state["repairs"] += 1
+        text = activity.read_text(encoding="utf-8")
+        activity.write_text(text + "\n// dvl-height-fixed\n", encoding="utf-8")
+        return {"spawned": True, "ok": True, "model": request.get("model")}
+
+    def wait_login(ctx):
+        assert "agent login" in (ctx.get("prompt") or "")
+        state["logged_in"] = True
+        return {"ok": True, "cancelled": False, "prompt": ctx.get("prompt"), "interactive": True}
+
+    machine = StateMachine(
+        project,
+        runner=runner,
+        sleeper=lambda _s: None,
+        repair_agent=repair,
+        agent_model="host-model",
+        login_wait_fn=wait_login,
+    )
+    verdict = machine.run(level="L2", resume=False, mode="online")
+    assert state["logged_in"] is True
+    assert state["repairs"] >= 1
+    assert "dvl-height-fixed" in activity.read_text(encoding="utf-8")
+    assert verdict["status"] == "PASS"
+    assert verdict["repair"]["fixed"]
+    assert verdict["repair"]["login"]["completed"] is True
+    report = (project / ".dvl/dvl-state/07_report.md").read_text(encoding="utf-8")
+    assert "登录已完成，已继续原来的修复循环" in report
+
+
+def test_cancel_login_records_login_unfinished(tmp_path: Path):
+    project, activity, runner = _login_project(tmp_path)
+
+    def repair(request):
+        return {
+            "spawned": False,
+            "ok": False,
+            "login_required": True,
+            "cli": "agent",
+            "reason": "修复 Agent 尚未登录",
+            "model": request.get("model"),
+        }
+
+    def wait_login(ctx):
+        return {"ok": False, "cancelled": True, "prompt": ctx.get("prompt"), "interactive": True}
+
+    machine = StateMachine(
+        project,
+        runner=runner,
+        sleeper=lambda _s: None,
+        repair_agent=repair,
+        agent_model="host-model",
+        login_wait_fn=wait_login,
+    )
+    verdict = machine.run(level="L3", resume=False, mode="online")
+    assert "dvl-height-fixed" not in activity.read_text(encoding="utf-8")
+    assert not verdict["repair"]["fixed"]
+    assert verdict["repair"]["login"]["cancelled"] is True
+    assert verdict["repair"]["login"]["completed"] is False
+    report = (project / ".dvl/dvl-state/07_report.md").read_text(encoding="utf-8")
+    assert "修复未开始，因为登录没有完成" in report
+    assert "用户取消了登录" in report
+    saved = json.loads((project / ".dvl/dvl-state/l2_l3_repair.json").read_text(encoding="utf-8"))
+    assert saved["login"]["cancelled"] is True
+    assert saved["started"] is False

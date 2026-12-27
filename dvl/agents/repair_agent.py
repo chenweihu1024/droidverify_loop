@@ -13,6 +13,7 @@ import shlex
 from pathlib import Path
 from typing import Any, Callable
 
+from dvl.agents.repair_login import check_cli_login, looks_like_login_required
 from dvl.runner import CommandRunner, SubprocessRunner
 from dvl.safety import assert_safe_command
 
@@ -185,6 +186,19 @@ def spawn_repair_agent(
             "request_path": str(request_path),
         }
 
+    if check_cli_login(cli, runner) == "logged_out":
+        return {
+            "spawned": False,
+            "ok": False,
+            "login_required": True,
+            "cli": cli,
+            "reason": "修复 Agent 尚未登录",
+            "model": model_info["model"],
+            "model_source": model_info["source"],
+            "prompt_path": str(prompt_path),
+            "request_path": str(request_path),
+        }
+
     argv = build_repair_argv(
         cli=cli,
         model=request.get("model"),
@@ -197,9 +211,11 @@ def spawn_repair_agent(
     if request.get("model"):
         env["DVL_AGENT_MODEL"] = str(request["model"])
     result = runner.run(argv, cwd=str(project_root), timeout=timeout, env=env)
+    login_required = result.returncode != 0 and looks_like_login_required(result.stdout, result.stderr)
     return {
-        "spawned": True,
-        "ok": result.returncode == 0,
+        "spawned": not login_required,
+        "ok": result.returncode == 0 and not login_required,
+        "login_required": login_required,
         "returncode": result.returncode,
         "argv": argv[:6],
         "cli": cli,
@@ -209,5 +225,9 @@ def spawn_repair_agent(
         "request_path": str(request_path),
         "stdout": (result.stdout or "")[-4000:],
         "stderr": (result.stderr or "")[-4000:],
-        "reason": None if result.returncode == 0 else "修复 Agent 退出码非 0",
+        "reason": (
+            "修复 Agent 尚未登录"
+            if login_required
+            else (None if result.returncode == 0 else "修复 Agent 退出码非 0")
+        ),
     }

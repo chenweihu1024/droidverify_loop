@@ -106,10 +106,28 @@ def _render_repair_sections(repair: dict[str, Any]) -> list[str]:
     if not unfixed:
         lines.append("- 无")
     for item in unfixed:
+        reason = item.get("reason") or "仍未清除"
+        if reason in {"修复后问题仍在", "still broken"}:
+            reason = "仍未清除"
         lines.append(
             f"- `{item.get('id')}` {item.get('summary') or ''} "
-            f"（已尝试 {item.get('attempts')} 次，仍未清除）"
+            f"（已尝试 {item.get('attempts')} 次，{reason}）"
         )
+    lines.extend(["", "### 登录", ""])
+    login = repair.get("login") or {}
+    if login.get("required") and not login.get("completed"):
+        lines.append("- 修复未开始，因为登录没有完成。")
+        lines.append("- 问题没有被修复。")
+        if login.get("cancelled"):
+            lines.append("- 用户取消了登录。")
+        if login.get("prompt"):
+            lines.append("- 提示:")
+            for prompt_line in str(login.get("prompt")).splitlines():
+                lines.append(f"  {prompt_line}")
+    elif login.get("required") and login.get("completed"):
+        lines.append("- 登录已完成，已继续原来的修复循环。")
+    else:
+        lines.append("- 本次修复不需要额外登录。")
     lines.extend(["", "### 高风险修复", ""])
     high_risk = repair.get("high_risk") or []
     if repair.get("high_risk_happened") or high_risk:

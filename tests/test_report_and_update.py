@@ -190,9 +190,9 @@ def test_cli_help_lists_update():
     assert "update" in parser.format_help()
 
 
-def test_package_version_is_015():
+def test_package_version_is_016():
     from dvl import __version__
 
-    assert __version__ == "0.1.5"
+    assert __version__ == "0.1.6"
     text = Path(__file__).resolve().parents[1].joinpath("pyproject.toml").read_text(encoding="utf-8")
-    assert 'version = "0.1.5"' in text
+    assert 'version = "0.1.6"' in text

@@ -68,12 +68,14 @@ class StateMachine:
         sleeper=time.sleep,
         repair_agent=None,
         agent_model: str | None = None,
+        login_wait_fn=None,
     ):
         self.project_root = project_root.resolve()
         self.runner = runner or SubprocessRunner()
         self.sleeper = sleeper
         self.repair_agent = repair_agent
         self.agent_model = agent_model
+        self.login_wait_fn = login_wait_fn
         self.config = load_config(self.project_root)
         self.state = state_dir(self.project_root)
         self.state.mkdir(parents=True, exist_ok=True)
@@ -151,6 +153,8 @@ class StateMachine:
                 repair_fn=self.repair_agent,
                 reverify=reverify,
                 max_attempts=max_attempts,
+                login_wait_fn=self.login_wait_fn,
+                runner=self.runner,
             )
             last_verdict = verdict
             _write_json(self.state / "06_verdict.json", verdict)

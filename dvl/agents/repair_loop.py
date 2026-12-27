@@ -14,7 +14,9 @@ from pathlib import Path
 from typing import Any
 
 from dvl.agents.repair_agent import RepairFn, resolve_current_model, spawn_repair_agent
+from dvl.agents.repair_login import LoginWaitFn, build_login_prompt, is_interactive_terminal, wait_for_repair_login
 from dvl.models import ChangeScope
+from dvl.runner import CommandRunner
 from dvl.safety import is_protected_path
 from dvl.tools.fix_advice import FILE_LINE_RE, extract_gradle_errors
 
@@ -233,6 +235,8 @@ def run_repair_loop(
     repair_fn: RepairFn | None,
     reverify,
     max_attempts: int = MAX_ATTEMPTS_PER_PROBLEM,
+    login_wait_fn: LoginWaitFn | None = None,
+    runner: CommandRunner | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     model_info = resolve_current_model(agent_model)
     summary: dict[str, Any] = {
@@ -245,11 +249,21 @@ def run_repair_loop(
         "high_risk": [],
         "attempts": [],
         "spawned": 0,
+        "login": {
+            "required": False,
+            "completed": True,
+            "cancelled": False,
+            "prompt": "",
+            "interactive": is_interactive_terminal(),
+        },
+        "started": True,
     }
     current = verdict
     unfixed_ids: set[str] = set()
+    login_blocked = False
+    login_waits = 0
 
-    while current.get("status") == "FAIL":
+    while current.get("status") == "FAIL" and not login_blocked:
         problems = extract_problems(current, state_dir)
         pending = [p for p in problems if p["id"] not in unfixed_ids and p["id"] not in {x["id"] for x in summary["fixed"]}]
         if not pending:
@@ -257,7 +271,9 @@ def run_repair_loop(
         problem = pending[0]
         cleared = False
         last_reason = "修复后问题仍在"
-        for attempt in range(1, max_attempts + 1):
+        attempt = 0
+        while attempt < max_attempts:
+            attempt += 1
             before = snapshot_sources(project_root)
             build = _read_json(state_dir / "03_build_evidence.json")
             request = {
@@ -273,8 +289,27 @@ def run_repair_loop(
                 "compiler_errors": list(build.get("compiler_errors") or extract_gradle_errors(_full_build_log(state_dir, build))),
                 "scope_files": [f.path for f in scope.files],
             }
-            spawn = repair_fn or (lambda req: spawn_repair_agent(req))
+            spawn = repair_fn or (lambda req: spawn_repair_agent(req, runner=runner))
             result = spawn(request)
+            if result.get("login_required"):
+                login_result = _handle_login_required(
+                    result=result,
+                    login_wait_fn=login_wait_fn,
+                    runner=runner,
+                    summary=summary,
+                )
+                if login_result.get("ok"):
+                    login_waits += 1
+                    if login_waits > 3:
+                        login_blocked = True
+                        summary["login"]["completed"] = False
+                        last_reason = "修复未开始，因为登录没有完成"
+                        break
+                    attempt -= 1
+                    continue
+                login_blocked = True
+                last_reason = "修复未开始，因为登录没有完成"
+                break
             summary["spawned"] += 1 if result.get("spawned", True) else 0
             after = snapshot_sources(project_root)
             high_risk = classify_high_risk_repair(project_root, before, after, scope)
@@ -308,6 +343,24 @@ def run_repair_loop(
             if not result.get("spawned", True):
                 # No CLI / spawn failed: still counts as an attempt, then retry until 3.
                 continue
+        if login_blocked:
+            summary["started"] = False
+            remaining = extract_problems(current, state_dir)
+            for item in remaining:
+                if item["id"] in {x["id"] for x in summary["fixed"]}:
+                    continue
+                summary["unfixed"].append(
+                    {
+                        "id": item["id"],
+                        "summary": item.get("summary"),
+                        "file": item.get("file"),
+                        "line": item.get("line"),
+                        "kind": item.get("kind"),
+                        "attempts": 0,
+                        "reason": "修复未开始，因为登录没有完成",
+                    }
+                )
+            break
         record = {
             "id": problem["id"],
             "summary": problem.get("summary"),
@@ -342,11 +395,58 @@ def attach_repair_report_fields(verdict: dict[str, Any], summary: dict[str, Any]
 
 
 def _repair_note(summary: dict[str, Any]) -> str:
+    login = summary.get("login") or {}
+    if login.get("required") and not login.get("completed"):
+        return "修复未开始，因为登录没有完成。问题没有被修复。"
     high = "发生过高风险修复" if summary.get("high_risk_happened") else "没有发生高风险修复"
     return (
         f"自主修复: 已修复 {len(summary.get('fixed') or [])} 项，"
         f"未修复 {len(summary.get('unfixed') or [])} 项，{high}。"
     )
+
+
+def _handle_login_required(
+    *,
+    result: dict[str, Any],
+    login_wait_fn: LoginWaitFn | None,
+    runner: CommandRunner | None,
+    summary: dict[str, Any],
+) -> dict[str, Any]:
+    interactive = is_interactive_terminal()
+    prompt = build_login_prompt(
+        cli=result.get("cli"),
+        interactive=interactive,
+        rerun_required=False,
+    )
+    summary["login"] = {
+        "required": True,
+        "completed": False,
+        "cancelled": False,
+        "prompt": prompt,
+        "interactive": interactive,
+        "cli": result.get("cli"),
+    }
+    waiter = login_wait_fn or (
+        lambda ctx: wait_for_repair_login(ctx, runner=runner, interactive=interactive)
+    )
+    waited = waiter(
+        {
+            "cli": result.get("cli"),
+            "prompt": prompt,
+            "interactive": interactive,
+            "rerun_required": False,
+        }
+    )
+    summary["login"]["prompt"] = waited.get("prompt") or prompt
+    summary["login"]["interactive"] = bool(waited.get("interactive", interactive))
+    if waited.get("ok"):
+        summary["login"]["completed"] = True
+        summary["login"]["cancelled"] = False
+        return waited
+    summary["login"]["completed"] = False
+    summary["login"]["cancelled"] = bool(waited.get("cancelled"))
+    summary["started"] = False
+    return waited
 
 
 def _parse_compile_line(line: str) -> dict[str, Any]:
