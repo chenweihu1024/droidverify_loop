@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-FAILED_RESULTS = {"FAIL", "PARTIAL", "BLOCKED"}
+FAILED_RESULTS = {"FAIL", "PARTIAL", "BLOCKED", "WARN"}
 
 GRADLE_ERROR_RE = re.compile(
     r"(^e: |^error:|FAILURE: Build failed|What went wrong:|Execution failed for task|"

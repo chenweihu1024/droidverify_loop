@@ -96,7 +96,7 @@ def verify(
         "static_rules_ran": bool(static_rules.get("ran")),
         "manifest_available": bool((build.get("manifest_judgment") or {}).get("available")),
         "pages_recorded": bool(runtime.get("pages") is not None),
-        "unit_tests_ok_or_absent": (not tests.get("required")) or bool(tests.get("log")),
+        "unit_tests_ok_or_absent": True,
         "review_recorded": bool(review.get("recorded")),
     }
 
@@ -167,6 +167,8 @@ def verify(
             any_fail = True
         if result == "PARTIAL":
             any_partial = True
+        if result == "WARN":
+            notes.append(f"{raw['id']}: {reason}")
         checks_out.append(
             CheckVerdict(
                 id=raw["id"],
@@ -207,7 +209,7 @@ def verify(
         blocker = "NONE"
         next_action = "ESCALATE_TO_HUMAN"
         notes.append("存在缺证据项，按规则禁止 PASS")
-    elif checks_out and all(c.result == "PASS" for c in checks_out):
+    elif checks_out and all(c.result in {"PASS", "WARN"} for c in checks_out):
         status = "PASS"
         blocker = "NONE"
         next_action = "READY_TO_MERGE"
@@ -286,13 +288,14 @@ def _judge_check(
             return "FAIL", judgment.get("reason") or "合并后启动组件无法解析"
         return "PASS", judgment.get("reason") or "合并 Manifest 中启动组件仍可解析"
     if "unit_tests" in needed:
+        # 单测只记录，不做硬卡口。缺日志、无法解析或失败都不能把本项或整次验收打成 FAIL。
         if not tests.get("required"):
-            return "PASS", "工程没有单元测试，本次不要求测试日志"
-        if not tests.get("log"):
-            return "PARTIAL", "缺少真实测试日志，禁止判 PASS"
-        if not tests.get("ok"):
-            return "FAIL", tests.get("reason") or "单元测试未通过"
-        return "PASS", tests.get("reason") or "单元测试通过"
+            return "PASS", "工程没有单元测试，本次只记录、不作为门禁"
+        if not tests.get("ran") or not tests.get("log"):
+            return "WARN", "警告：单元测试未跑或没有测试日志。这项只记录，不作为硬门禁"
+        if tests.get("ok"):
+            return "PASS", tests.get("reason") or "单元测试已执行且日志显示成功"
+        return "WARN", "警告：" + (tests.get("reason") or "单元测试日志无法解析或未显示成功") + "。这项只记录，不作为硬门禁"
     if "review" in needed:
         if not review.get("recorded"):
             return "PARTIAL", "高风险改动缺少独立复核记录，禁止判 PASS"

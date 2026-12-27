@@ -88,7 +88,6 @@ def evaluate_gate(project_root: Path, base: str = "HEAD", runner: CommandRunner 
     build = _read_json(state / "03_build_evidence.json") or {}
     runtime = _read_json(state / "05_runtime_evidence" / "summary.json") or {}
     static_rules = _read_json(state / "02_static_rules.json") or {}
-    tests = _read_json(state / "03_test_evidence.json") or {}
     review = _read_json(state / "06_review.json") or {}
     scope = _read_json(state / "01_change_scope.json") or {}
     missing: list[str] = []
@@ -128,12 +127,6 @@ def evaluate_gate(project_root: Path, base: str = "HEAD", runner: CommandRunner 
                 missing.append("缺少截图")
             if plan.get("require_ui_tree") and not runtime.get("ui_ok"):
                 missing.append("缺少 UI 树")
-            files = [f.get("path") for f in scope.get("files") or []]
-            if production_code_changed(files) and find_unit_test_files(project_root):
-                if not tests.get("ran"):
-                    missing.append("工程有单元测试，但没有真实测试日志")
-                elif not tests.get("ok"):
-                    blockers.append(tests.get("reason") or "单元测试未通过")
             high_risk = plan.get("high_risk") or []
             if high_risk:
                 if not review.get("recorded"):

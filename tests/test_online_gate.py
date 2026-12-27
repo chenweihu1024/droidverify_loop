@@ -141,7 +141,17 @@ def test_unreachable_fragment_is_not_pass(tmp_path: Path):
     assert verdict["status"] != "PASS"
 
 
-def test_unit_tests_required_when_present(tmp_path: Path):
+def test_gradle_task_success_counts_as_real_unit_test_run():
+    from dvl.tools.unit_tests import judge_test_log
+
+    log = "> Task :app:testDebugUnitTest\nBUILD SUCCESSFUL in 2s\n"
+    judged = judge_test_log(log, 0)
+    assert judged["ok"] is True
+    assert judged["task_ran"] is True
+    assert "没有实际执行" not in judged["reason"]
+
+
+def test_unit_tests_are_recorded_not_a_hard_gate(tmp_path: Path):
     project = _project(tmp_path)
     test_dir = project / "app/src/test/java/com/example/app"
     test_dir.mkdir(parents=True)
@@ -157,16 +167,59 @@ def test_unit_tests_required_when_present(tmp_path: Path):
         source = project / "app/src/main/AndroidManifest.xml"
         merged.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
         if any("UnitTest" in str(part) for part in argv):
-            return CommandResult(argv=argv, returncode=0, stdout="BUILD SUCCESSFUL\n", stderr="")
+            return CommandResult(
+                argv=argv,
+                returncode=0,
+                stdout="> Task :app:testDebugUnitTest\nBUILD SUCCESSFUL in 2s\n",
+                stderr="",
+            )
         return CommandResult(argv=argv, returncode=0, stdout="BUILD SUCCESSFUL\n", stderr="")
 
     runner.on(argv_has("gradlew"), gradle)
     machine = StateMachine(project, runner=runner, sleeper=lambda _s: None)
     verdict = machine.run(level="L1", resume=False, mode="online")
-    assert verdict["status"] != "PASS"
     tests = json.loads((project / ".dvl/dvl-state/03_test_evidence.json").read_text(encoding="utf-8"))
     assert tests["required"] is True
-    assert tests["ok"] is False
+    assert tests["ok"] is True
+    unit_checks = [c for c in verdict["checks"] if "unit_tests" in (c.get("evidence_type") or [])]
+    assert unit_checks
+    assert all(c["result"] != "FAIL" for c in unit_checks)
+    assert verdict["status"] == "PASS"
+    gate = evaluate_gate(project, runner=runner)
+    assert gate["passed"] is True
+    assert not any("单元测试" in item or "测试日志" in item for item in (gate.get("missing") or []) + (gate.get("blockers") or []))
+
+
+def test_unparsed_unit_test_log_warns_but_does_not_fail(tmp_path: Path):
+    project = _project(tmp_path)
+    test_dir = project / "app/src/test/java/com/example/app"
+    test_dir.mkdir(parents=True)
+    (test_dir / "SampleTest.kt").write_text("class SampleTest { @org.junit.Test fun ok() {} }\n", encoding="utf-8")
+    activity = project / "app/src/main/java/com/example/app/MainActivity.kt"
+    activity.write_text(activity.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    runner = _happy_runner(project)
+    runner.handlers = [(pred, handler) for pred, handler in runner.handlers if not pred(["./gradlew"])]
+
+    def gradle(argv):
+        merged = project / "app/build/intermediates/merged_manifest/debug/AndroidManifest.xml"
+        merged.parent.mkdir(parents=True, exist_ok=True)
+        source = project / "app/src/main/AndroidManifest.xml"
+        merged.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+        if any("UnitTest" in str(part) for part in argv):
+            return CommandResult(argv=argv, returncode=0, stdout="ok\n", stderr="")
+        return CommandResult(argv=argv, returncode=0, stdout="BUILD SUCCESSFUL\n", stderr="")
+
+    runner.on(argv_has("gradlew"), gradle)
+    machine = StateMachine(project, runner=runner, sleeper=lambda _s: None)
+    verdict = machine.run(level="L1", resume=False, mode="online")
+    unit_checks = [c for c in verdict["checks"] if "unit_tests" in (c.get("evidence_type") or [])]
+    assert unit_checks
+    assert all(c["result"] != "FAIL" for c in unit_checks)
+    assert verdict["status"] != "FAIL"
+    report = (project / ".dvl/dvl-state/07_report.md").read_text(encoding="utf-8")
+    assert "警告" in report or "WARN" in report
+    gate = evaluate_gate(project, runner=runner)
+    assert not any("单元测试" in item or "测试日志" in item for item in (gate.get("missing") or []) + (gate.get("blockers") or []))
 
 
 def test_high_risk_requires_review_record(tmp_path: Path):

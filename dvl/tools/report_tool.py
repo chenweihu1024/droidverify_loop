@@ -53,7 +53,7 @@ def render_markdown(verdict: dict[str, Any], evidence_dir: Path, extra: dict[str
         lines.append(f"- 要求: {check.get('requirement')}")
         lines.append(f"- 证据类型: {', '.join(check.get('evidence_type') or [])}")
         lines.append(f"- 原因: {check.get('reason')}")
-        if result in {"FAIL", "PARTIAL", "BLOCKED"}:
+        if result in {"FAIL", "PARTIAL", "BLOCKED", "WARN"}:
             lines.append(f"- 修复方案: {check.get('fix_plan') or '根据原因定位失败点后重跑验收。'}")
             lines.append(f"- 修复方法: {check.get('fix_method') or '按原因中的原始报错修改对应代码或环境。'}")
             lines.append(f"- 修复路径: {check.get('fix_path') or '见证据目录和复现命令。'}")
