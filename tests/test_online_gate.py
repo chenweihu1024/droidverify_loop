@@ -71,6 +71,33 @@ def test_online_verify_runs_rules_and_gate(tmp_path: Path):
     assert any(page.get("opened") for page in pages)
 
 
+def test_dot_gradle_directory_does_not_crash_online_static_rules(tmp_path: Path):
+    project = _project(tmp_path)
+    gradle_dir = project / ".gradle"
+    gradle_dir.mkdir()
+    (gradle_dir / "file-system.probe").write_text("cache\n", encoding="utf-8")
+    layout = project / "app/src/main/res/layout/activity_main.xml"
+    layout.write_text(layout.read_text(encoding="utf-8").replace("DVL sample", "DVL gradle dir"), encoding="utf-8")
+    scope = ChangeScope(
+        base="HEAD",
+        files=[
+            ChangedFile(
+                path="app/src/main/res/layout/activity_main.xml",
+                status="M",
+                category="resource",
+                risk_tags=["UI_CHANGED"],
+            )
+        ],
+        risk_tags=["UI_CHANGED"],
+    )
+    result = run_online_rules(project, scope)
+    assert result["ran"] is True
+    machine = StateMachine(project, runner=_happy_runner(project), sleeper=lambda _s: None)
+    verdict = machine.run(level="L1", resume=False, mode="online")
+    assert verdict["status"] in {"PASS", "FAIL", "PARTIAL", "BLOCKED"}
+    assert (project / ".dvl/dvl-state/02_static_rules.json").is_file()
+
+
 def test_online_static_rule_fail_changes_verdict(tmp_path: Path):
     project = _project(tmp_path)
     activity = project / "app/src/main/java/com/example/app/MainActivity.kt"

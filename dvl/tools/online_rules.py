@@ -170,7 +170,7 @@ def _check_gradle_versions(project_root: Path, scope: ChangeScope, gradle_blob: 
         if not changed.path.endswith((".gradle", ".gradle.kts")):
             continue
         path = project_root / changed.path
-        text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+        text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() and ".gradle" not in path.parts else ""
         if "libs." in text or "libs.versions.toml" in gradle_blob:
             continue
         for match in DEP_NO_VERSION_RE.finditer(text):
@@ -204,13 +204,28 @@ def _index_resources(project_root: Path) -> dict[str, set[str]]:
     return index
 
 
+def _is_gradle_scan_file(path: Path) -> bool:
+    # 工程根下的 `.gradle` 是缓存目录，名字却能匹配 `*.gradle`。目录一律不能当文件读。
+    if ".gradle" in path.parts:
+        return False
+    return path.is_file()
+
+
 def _read_gradle_blob(project_root: Path) -> str:
     chunks = []
-    for path in list(project_root.glob("*.gradle")) + list(project_root.glob("*.gradle.kts")):
-        chunks.append(path.read_text(encoding="utf-8", errors="replace"))
-    for path in project_root.glob("**/build.gradle*"):
+    seen: set[Path] = set()
+    candidates = (
+        list(project_root.glob("*.gradle"))
+        + list(project_root.glob("*.gradle.kts"))
+        + list(project_root.glob("**/build.gradle*"))
+    )
+    for path in candidates:
+        resolved = path.resolve()
+        if resolved in seen or not _is_gradle_scan_file(path):
+            continue
         if "build" in path.parts:
             continue
+        seen.add(resolved)
         chunks.append(path.read_text(encoding="utf-8", errors="replace"))
     toml = project_root / "gradle" / "libs.versions.toml"
     if toml.is_file():
