@@ -106,6 +106,7 @@ class McpApp:
                         "project": {"type": "string", "description": "Android 工程根目录"},
                         "base": {"type": "string", "description": "git diff 基线，默认 HEAD"},
                         "level": {"type": "string", "description": "L1 / L2 / L3"},
+                        "agent_model": {"type": "string", "description": "当前宿主 Agent 的模型，修复 Agent 必须使用同一模型"},
                     },
                 },
             }
@@ -166,6 +167,7 @@ class McpApp:
             base=arguments.get("base", "HEAD"),
             level=arguments.get("level"),
             mode=resolve_mode(arguments.get("mode") or "online"),
+            agent_model=arguments.get("agent_model"),
         )
         report = state_dir(project) / "07_report.md"
         return {
@@ -207,7 +209,7 @@ def handle_rpc(app: McpApp, msg: dict) -> dict | None:
             {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "droidverify-loop", "version": "0.1.4"},
+                "serverInfo": {"name": "droidverify-loop", "version": "0.1.5"},
             },
         )
     if method == "notifications/initialized":

@@ -254,14 +254,26 @@ def test_l2_adds_missing_import_then_reverify(tmp_path: Path):
 
     def gradle(argv):
         calls["n"] += 1
+        merged = project / "app/build/intermediates/merged_manifest/debug/AndroidManifest.xml"
+        merged.parent.mkdir(parents=True, exist_ok=True)
+        manifest = project / "app/src/main/AndroidManifest.xml"
+        if manifest.is_file():
+            merged.write_text(manifest.read_text(encoding="utf-8"), encoding="utf-8")
         source = activity.read_text(encoding="utf-8")
         if "import com.example.app.UserRepository" not in source:
             return CommandResult(argv=argv, returncode=1, stderr="e: Unresolved reference: UserRepository")
         return CommandResult(argv=argv, returncode=0, stdout="BUILD SUCCESSFUL\n")
 
     runner.on(argv_has("gradlew"), gradle)
-    machine = StateMachine(project, runner=runner, sleeper=lambda _s: None)
-    verdict = machine.run(level="L2", resume=False)
+
+    def repair(request):
+        text = activity.read_text(encoding="utf-8")
+        if "import com.example.app.UserRepository" not in text:
+            activity.write_text("import com.example.app.UserRepository\n" + text, encoding="utf-8")
+        return {"spawned": True, "ok": True, "model": request.get("model"), "model_source": request.get("model_source")}
+
+    machine = StateMachine(project, runner=runner, sleeper=lambda _s: None, repair_agent=repair, agent_model="host-model")
+    verdict = machine.run(level="L2", resume=False, mode="online")
     assert "import com.example.app.UserRepository" in activity.read_text(encoding="utf-8")
     assert calls["n"] >= 2
     assert verdict["status"] == "PASS"

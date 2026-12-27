@@ -14,18 +14,19 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from dvl.agents.fixer import apply_whitelist_fix
 from dvl.agents.planner import plan_checks
+from dvl.agents.repair_loop import run_repair_loop, should_spawn_repair
 from dvl.agents.reviewer import needs_independent_review, review_high_risk
 from dvl.agents.verifier import ReadOnlyEvidence, verify
 from dvl.circuit_breaker import check_circuit_breaker
 from dvl.config import lessons_path, load_config, state_dir
 from dvl.gate import evaluate_gate, write_gate
 from dvl.models import to_dict
-from dvl.policy import high_risk_change, may_write_code, normalize_level
+from dvl.policy import normalize_level
 from dvl.runner import CommandRunner, SubprocessRunner
 from dvl.tools.adb_tool import AdbTool
 from dvl.tools.android_static import inspect_manifest_merge, inspect_r8_usage
+from dvl.tools.build_log import preserve_build_log
 from dvl.tools.fingerprint import diff_fingerprint
 from dvl.tools.git_tool import GitTool
 from dvl.tools.gradle_tool import GradleTool, check_env_fault
@@ -65,16 +66,29 @@ class StateMachine:
         project_root: Path,
         runner: CommandRunner | None = None,
         sleeper=time.sleep,
+        repair_agent=None,
+        agent_model: str | None = None,
     ):
         self.project_root = project_root.resolve()
         self.runner = runner or SubprocessRunner()
         self.sleeper = sleeper
+        self.repair_agent = repair_agent
+        self.agent_model = agent_model
         self.config = load_config(self.project_root)
         self.state = state_dir(self.project_root)
         self.state.mkdir(parents=True, exist_ok=True)
 
-    def run(self, base: str = "HEAD", level: str | None = None, resume: bool = True, mode: str = "offline") -> dict[str, Any]:
+    def run(
+        self,
+        base: str = "HEAD",
+        level: str | None = None,
+        resume: bool = True,
+        mode: str = "offline",
+        agent_model: str | None = None,
+    ) -> dict[str, Any]:
         self.mode = "online" if mode == "online" else "offline"
+        if agent_model:
+            self.agent_model = agent_model
         level = normalize_level(level, self.config["policy"]["permission_level"])
         loop_path = self.state / "loop.json"
         loop = {"round": 0, "hashes": [], "run_id": _now_id()}
@@ -86,92 +100,93 @@ class StateMachine:
 
         self.base = base
         last_verdict: dict[str, Any] | None = None
-        max_rounds = 3
-        # L1 只跑一轮；L2 才允许在熔断前重试。
-        rounds_allowed = 1 if level != "L2" else min(int(self.config["policy"].get("max_fix_rounds") or 2) + 1, max_rounds)
+        repair_enabled = self.mode == "online" and level in {"L2", "L3"}
 
-        while True:
-            loop["round"] = int(loop.get("round") or 0) + 1
-            run_id = loop.get("run_id") or _now_id()
-            verdict = self._run_once(run_id=run_id, round_no=loop["round"], base=base, level=level)
-            last_verdict = verdict
-            hashes = list(loop.get("hashes") or [])
+        loop["round"] = int(loop.get("round") or 0) + 1
+        run_id = loop.get("run_id") or _now_id()
+        verdict = self._run_once(run_id=run_id, round_no=loop["round"], base=base, level=level)
+        last_verdict = verdict
+        hashes = list(loop.get("hashes") or [])
+        if not repair_enabled:
             breaker = check_circuit_breaker(
                 verdict.get("error_signature_hash"),
                 hashes,
                 loop["round"],
             )
-            if verdict.get("error_signature_hash"):
-                hashes.append(verdict["error_signature_hash"])
-            loop["hashes"] = hashes
-            loop["last_status"] = verdict.get("status")
-            _write_json(loop_path, loop)
-
             if breaker["tripped"] and verdict.get("status") in {"FAIL", "BLOCKED", "PARTIAL"}:
                 verdict["next_action"] = "ESCALATE_TO_HUMAN"
                 verdict.setdefault("notes", []).extend(breaker["reasons"])
-                _write_json(self.state / "06_verdict.json", verdict)
-                self._write_report(verdict)
-                break
+        if verdict.get("error_signature_hash"):
+            hashes.append(verdict["error_signature_hash"])
+        loop["hashes"] = hashes
+        loop["last_status"] = verdict.get("status")
+        _write_json(loop_path, loop)
 
-            if verdict.get("status") == "PASS":
-                break
-            if verdict.get("status") in {"BLOCKED", "PARTIAL"}:
-                break
-            if level == "L3":
-                # L3 允许只读验收，但一旦需要改代码必须停下来把计划交给人。
-                verdict["next_action"] = "ESCALATE_TO_HUMAN"
-                verdict.setdefault("notes", []).append("L3：需人工确认后才能改代码，已停止")
-                plan_path = self.state / "02_verify_plan.json"
-                if plan_path.exists():
-                    verdict["notes"].append(f"计划清单: {plan_path}")
-                _write_json(self.state / "06_verdict.json", verdict)
-                self._write_report(verdict)
-                break
-            if not may_write_code(level):
-                break
-            if loop["round"] >= rounds_allowed:
-                verdict["next_action"] = "ESCALATE_TO_HUMAN"
-                verdict.setdefault("notes", []).append("已达到 L2 最大修复轮次")
-                _write_json(self.state / "06_verdict.json", verdict)
-                self._write_report(verdict)
-                break
+        build = {}
+        build_path = self.state / "03_build_evidence.json"
+        if build_path.exists():
+            try:
+                build = json.loads(build_path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                build = {}
 
-            scope_data = json.loads((self.state / "01_change_scope.json").read_text(encoding="utf-8"))
-            from dvl.models import ChangeScope, ChangedFile
+        if should_spawn_repair(self.mode, level, verdict, build):
+            scope = self._load_scope()
+            max_attempts = int(self.config["policy"].get("max_repair_attempts") or 3)
 
-            scope = ChangeScope(
-                base=scope_data["base"],
-                files=[ChangedFile(**f) for f in scope_data["files"]],
-                risk_tags=scope_data["risk_tags"],
-                diff_text=scope_data.get("diff_text", ""),
+            def reverify() -> dict[str, Any]:
+                loop["round"] = int(loop.get("round") or 0) + 1
+                nxt = self._run_once(run_id=run_id, round_no=loop["round"], base=base, level=level)
+                loop["last_status"] = nxt.get("status")
+                _write_json(loop_path, loop)
+                return nxt
+
+            verdict, repair_summary = run_repair_loop(
+                project_root=self.project_root,
+                state_dir=self.state,
+                verdict=verdict,
+                scope=scope,
+                level=level,
+                agent_model=self.agent_model,
+                repair_fn=self.repair_agent,
+                reverify=reverify,
+                max_attempts=max_attempts,
             )
-            risks = high_risk_change(scope)
-            if risks:
+            last_verdict = verdict
+            _write_json(self.state / "06_verdict.json", verdict)
+            self._write_report(verdict)
+            if verdict.get("status") != "PASS" and repair_summary.get("unfixed"):
                 verdict["next_action"] = "ESCALATE_TO_HUMAN"
-                verdict.setdefault("notes", []).append("L3 高风险，停止自动修复: " + "; ".join(risks))
                 _write_json(self.state / "06_verdict.json", verdict)
                 self._write_report(verdict)
-                break
-
-            build = json.loads((self.state / "03_build_evidence.json").read_text(encoding="utf-8"))
-            if build.get("blocked_env"):
-                break
-            fix = apply_whitelist_fix(self.project_root, scope, build.get("log") or "")
-            _write_json(self.state / "l2_fix.json", fix)
-            if not fix.get("applied"):
-                verdict["next_action"] = "ESCALATE_TO_HUMAN"
-                verdict.setdefault("notes", []).append(fix.get("reason") or "无法自动修复")
-                _write_json(self.state / "06_verdict.json", verdict)
-                self._write_report(verdict)
-                break
-            # 修复后必须重新取证，不能沿用上一轮 PASS/FAIL。
-            continue
+        elif self.mode == "offline" and level in {"L2", "L3"}:
+            verdict.setdefault("notes", [])
+            verdict["notes"] = list(verdict.get("notes") or []) + [
+                "离线配置工具版不启动修复 Agent，也不改业务代码。"
+            ]
+            last_verdict = verdict
+            self._write_report(verdict)
+        elif level == "L3" and verdict.get("status") == "FAIL" and self.mode != "online":
+            verdict["next_action"] = "ESCALATE_TO_HUMAN"
+            verdict.setdefault("notes", []).append("L3：需人工确认后才能改代码，已停止")
+            last_verdict = verdict
+            self._write_report(verdict)
 
         assert last_verdict is not None
         if self.mode == "online":
             last_verdict = self._apply_online_gate(last_verdict)
         return last_verdict
+
+    def _load_scope(self):
+        from dvl.models import ChangeScope, ChangedFile
+
+        scope_data = json.loads((self.state / "01_change_scope.json").read_text(encoding="utf-8"))
+        return ChangeScope(
+            base=scope_data["base"],
+            files=[ChangedFile(**f) for f in scope_data["files"]],
+            risk_tags=scope_data["risk_tags"],
+            diff_text=scope_data.get("diff_text", ""),
+        )
 
     def _run_once(self, run_id: str, round_no: int, base: str, level: str) -> dict[str, Any]:
         # 每轮清空运行时证据目录内容，但保留目录本身，避免旧截图冒充新证据。
@@ -424,7 +439,9 @@ class StateMachine:
             "blocked_env": bool(env),
             "blocker_type": (env or {}).get("blocker_type"),
             "env_fault": env,
-            "log": log[-20000:],
+            "log": preserve_build_log(log),
+            "compiler_errors": extract_gradle_errors(log, limit=40),
+            "log_path": str(self.state / "03_build_log.txt"),
             "repro_command": gradle.repro_command(tasks),
             "manifest_merge": inspect_manifest_merge(self.project_root, variant),
             "r8": inspect_r8_usage(self.project_root, variant),
@@ -443,6 +460,7 @@ class StateMachine:
                 "launch_resolves": False,
                 "reason": "构建未成功，未核对合并 Manifest",
             }
+        (self.state / "03_build_log.txt").write_text(log, encoding="utf-8")
         _write_json(self.state / "03_build_evidence.json", payload)
         _write_json(self.state / "progress.json", {"run_id": run_id, "step": 3})
         return payload
@@ -478,7 +496,7 @@ class StateMachine:
                 "ran": True,
                 "task": task,
                 "returncode": result.returncode,
-                "log": log[-20000:],
+                "log": preserve_build_log(log),
                 "ok": bool(judged["ok"]) and env is None,
                 "ran_count": judged["ran"],
                 "reason": "测试被环境故障挡住" if env else judged["reason"],

@@ -57,7 +57,7 @@ dvl gate
 
 6. 打开 `.dvl/dvl-state/07_report.md`。失败或阻塞项会写出原因、修复方案、修复方法和修复路径。构建失败时要引用报告里的真实报错，不要只重复 `sync-build-failed`。
 7. 只有 `dvl gate` 退出码为 0 时，才能按 `PASS` 回复。否则按 `FAIL / PARTIAL / BLOCKED` 回复，并附上报告里的原因、修复路径和复现命令。
-8. 默认不要改业务代码。用户明确要求且权限为 L2 时，才可以 `dvl verify --mode online --level L2`。改完后必须重新跑上面的收尾，旧报告作废。
+8. 默认不要改业务代码。用户明确要求 L2 或 L3 时，才可以 `dvl verify --mode online --level L2` 或 `--level L3`。把你当前的模型传给 DVL：设置 `DVL_AGENT_MODEL`，或加上 `--agent-model <当前模型>`。不要改成另一个模型。DVL 会按该模型独立拉起修复 Agent，一次修一个问题，每个问题最多 3 次。修完后必须重新跑上面的收尾，旧报告作废。报告里要核对已修复、未修复和高风险修复。`dvl gate` 退出码不是 0 时仍不能说完成。
 
 `dvl verify --mode online` 会自己读取本次本地改动，跑在线静态规则，按风险决定构建、单测和取证，打开改动涉及的页面，并在同一次运行里收集 logcat、界面控件树和截图。不要拆开分别调用 gradle / adb / 截图。
 

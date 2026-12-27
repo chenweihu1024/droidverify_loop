@@ -67,6 +67,10 @@ def render_markdown(verdict: dict[str, Any], evidence_dir: Path, extra: dict[str
             lines.append(f"- {note}")
         lines.append("")
 
+    repair = verdict.get("repair") or extra.get("repair")
+    if repair:
+        lines.extend(_render_repair_sections(repair))
+
     lines.append("## 证据目录")
     lines.append("")
     lines.append(f"- `{evidence_dir}`")
@@ -77,3 +81,46 @@ def render_markdown(verdict: dict[str, Any], evidence_dir: Path, extra: dict[str
                 lines.append(f"- `{path}`")
     lines.append("")
     return "\n".join(lines)
+
+
+def _render_repair_sections(repair: dict[str, Any]) -> list[str]:
+    lines = [
+        "## 自主修复",
+        "",
+        f"- 使用模型: `{repair.get('model') or 'inherit'}`",
+        f"- 模型来源: `{repair.get('model_source') or 'inherit'}`",
+        "",
+        "### 已修复",
+        "",
+    ]
+    fixed = repair.get("fixed") or []
+    if not fixed:
+        lines.append("- 无")
+    for item in fixed:
+        lines.append(
+            f"- `{item.get('id')}` {item.get('summary') or ''} "
+            f"（尝试 {item.get('attempts')} 次）"
+        )
+    lines.extend(["", "### 未修复", ""])
+    unfixed = repair.get("unfixed") or []
+    if not unfixed:
+        lines.append("- 无")
+    for item in unfixed:
+        lines.append(
+            f"- `{item.get('id')}` {item.get('summary') or ''} "
+            f"（已尝试 {item.get('attempts')} 次，仍未清除）"
+        )
+    lines.extend(["", "### 高风险修复", ""])
+    high_risk = repair.get("high_risk") or []
+    if repair.get("high_risk_happened") or high_risk:
+        lines.append("- 发生过高风险修复: 是")
+        for item in high_risk:
+            kinds = ", ".join(
+                f"{entry.get('kind')}:{entry.get('path')}" for entry in (item.get("items") or [])
+            )
+            lines.append(f"- `{item.get('problem_id')}` {item.get('summary') or ''} — {kinds}")
+    else:
+        lines.append("- 发生过高风险修复: 否")
+        lines.append("- 无")
+    lines.append("")
+    return lines

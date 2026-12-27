@@ -30,6 +30,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_verify.add_argument("--project", default=".", help="工程根目录")
     p_verify.add_argument("--base", default="HEAD", help="git diff 基线，默认 HEAD（未提交变更）")
     p_verify.add_argument("--level", default=None, help="L1 / L2 / L3，默认读配置")
+    p_verify.add_argument(
+        "--agent-model",
+        default=None,
+        help="当前宿主 Agent 的模型。L2/L3 修复 Agent 必须使用同一模型，不能改成另一个硬编码模型",
+    )
     p_verify.add_argument("--fresh", action="store_true", help="忽略上次 loop 状态，重新计数")
     p_verify.add_argument(
         "--mode",
@@ -106,7 +111,13 @@ def main(argv: list[str] | None = None) -> int:
             loop = machine.state / "loop.json"
             if loop.exists():
                 loop.unlink()
-        verdict = machine.run(base=args.base, level=args.level, resume=not args.fresh, mode=mode)
+        verdict = machine.run(
+            base=args.base,
+            level=args.level,
+            resume=not args.fresh,
+            mode=mode,
+            agent_model=args.agent_model,
+        )
         report = machine.state / "07_report.md"
         print(report.read_text(encoding="utf-8") if report.exists() else json.dumps(verdict, ensure_ascii=False, indent=2))
         status = verdict.get("status")

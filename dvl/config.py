@@ -34,6 +34,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "policy": {
         "permission_level": "L1",
         "max_fix_rounds": 2,
+        "max_repair_attempts": 3,
     },
     "git": {
         "track": False,

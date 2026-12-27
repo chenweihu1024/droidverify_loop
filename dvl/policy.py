@@ -1,6 +1,7 @@
 """L1/L2/L3 放权。
 
-决策：默认 L1 零代码修改。L2 只允许白名单最小修复。L3 或高风险文件必须停下来问人。
+决策：默认 L1 零代码修改。在线版 L2/L3 可以拉起独立修复 Agent。
+离线配置工具版无论权限档都不改业务代码。高风险修复必须在报告里单独标出。
 权限判断集中在这里，避免状态机各步骤各自“顺便改一下”。
 """
 
@@ -53,3 +54,7 @@ def l2_error_whitelisted(build_log: str) -> bool:
 
 def may_write_code(level: str) -> bool:
     return level == "L2"
+
+
+def may_spawn_repair(mode: str, level: str) -> bool:
+    return mode == "online" and level in {"L2", "L3"}
