@@ -1,4 +1,4 @@
-"""CLI：dvl init / verify / install / mcp / studio-setup / track-git。"""
+"""CLI：dvl init / verify / install / update / mcp / studio-setup / track-git。"""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from dvl.mcp_server import serve_stdio
 from dvl.mode import resolve_mode
 from dvl.state_machine import StateMachine
 from dvl.studio import studio_setup
+from dvl.update import update_dvl
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -43,6 +44,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_install.add_argument("--project", default=None, help="同时初始化的 Android 工程根目录")
     p_install.add_argument("--offline-only", action="store_true", help="只装离线配置工具 CLI，不写 Agent 说明书")
     p_install.add_argument("--skip-pip", action="store_true", help="跳过 pip install，供已安装环境或测试使用")
+
+    p_update = sub.add_parser("update", help="把已安装的 DVL 同步到 GitHub main，无需手工重装")
+    p_update.add_argument("--home", default=None, help="安装目标家目录，默认当前用户")
+    p_update.add_argument("--skip-pip", action="store_true", help="跳过 pip install，供测试使用")
 
     p_mcp = sub.add_parser("mcp", help="以 Content-Length 帧的 stdio MCP Server 提供工具")
     p_mcp.add_argument("--project", default=".", help="默认工程根目录")
@@ -122,6 +127,13 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
+    if args.cmd == "update":
+        result = update_dvl(
+            home=Path(args.home) if args.home else None,
+            skip_pip=args.skip_pip,
+        )
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if result.get("ok") else 1
     if args.cmd == "mcp":
         serve_stdio(Path(args.project))
         return 0

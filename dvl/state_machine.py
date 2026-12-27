@@ -34,6 +34,7 @@ from dvl.tools.online_rules import run_online_rules
 from dvl.tools.page_targets import collect_page_targets
 from dvl.tools.perf_tool import PerfTool
 from dvl.tools.playbook_store import PlaybookStore
+from dvl.tools.fix_advice import enrich_verdict, extract_gradle_errors
 from dvl.tools.report_tool import render_markdown
 from dvl.tools.ui_tool import UiTool
 from dvl.tools.unit_tests import find_unit_test_files, judge_test_log, production_code_changed
@@ -259,6 +260,10 @@ class StateMachine:
         repro = build.get("repro_command") or "./gradlew assembleDebug --stacktrace"
         if not build.get("success"):
             status = "BLOCKED" if build.get("blocked_env") else "FAIL"
+            error_lines = extract_gradle_errors(str(build.get("log") or ""))
+            reason = "没有本地改动，但同步/构建失败。"
+            if error_lines:
+                reason = reason + " " + " | ".join(error_lines)
             payload = {
                 "run_id": run_id,
                 "round": 1,
@@ -272,9 +277,9 @@ class StateMachine:
                     "requirement": "无本地改动时同步并构建",
                     "evidence_type": ["gradle"],
                     "result": "FAIL" if status == "FAIL" else "BLOCKED",
-                    "reason": "没有本地改动，但同步/构建失败。",
+                    "reason": reason,
                 }],
-                "summary": "没有本地改动，但同步/构建失败。",
+                "summary": reason,
                 "mode": self.mode,
             }
             _write_json(self.state / "06_verdict.json", payload)
@@ -540,10 +545,8 @@ class StateMachine:
             verdict["notes"] = list(verdict.get("notes") or []) + [
                 "门禁未通过: " + "; ".join((gate.get("missing") or []) + (gate.get("blockers") or []))
             ]
-            _write_json(self.state / "06_verdict.json", verdict)
             self._write_report(verdict)
         else:
-            _write_json(self.state / "06_verdict.json", verdict)
             self._write_report(verdict)
         return verdict
 
@@ -647,5 +650,9 @@ class StateMachine:
         _write_json(self.state / "progress.json", {"run_id": verdict.get("run_id"), "step": 7})
 
     def _write_report(self, verdict: dict) -> None:
+        enriched = enrich_verdict(verdict, self.state)
+        verdict.clear()
+        verdict.update(enriched)
+        _write_json(self.state / "06_verdict.json", verdict)
         md = render_markdown(verdict, self.state, extra={"mode": self.mode})
         (self.state / "07_report.md").write_text(md, encoding="utf-8")

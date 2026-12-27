@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from dvl.models import CheckVerdict, Verdict
+from dvl.tools.fix_advice import extract_gradle_errors, extract_matching_lines, CRASH_LINE_RE, ANR_LINE_RE
 from dvl.tools.ui_tool import find_target_node, overlapping
 
 
@@ -232,6 +233,21 @@ def verify(
     )
 
 
+def _build_fail_reason(build: dict) -> str:
+    lines = extract_gradle_errors(str(build.get("log") or ""))
+    if lines:
+        return "增量构建失败: " + " | ".join(lines)
+    return "增量构建失败"
+
+
+def _runtime_fail_reason(runtime: dict, prefix: str) -> str:
+    pattern = CRASH_LINE_RE if "Crash" in prefix else ANR_LINE_RE
+    lines = extract_matching_lines(str(runtime.get("logcat") or ""), pattern)
+    if lines:
+        return prefix + ": " + " | ".join(lines)
+    return prefix
+
+
 def _fail_blocker(runtime: dict) -> str:
     if runtime.get("crash") or runtime.get("anr"):
         return "RUNTIME_CRASH"
@@ -294,14 +310,14 @@ def _judge_check(
         if unreachable:
             return "PARTIAL", "页面未能打开: " + ", ".join(p.get("name") or "?" for p in unreachable)
     if "gradle" in needed and not build.get("success") and needed == ["gradle"]:
-        return "FAIL", "增量构建失败"
+        return "FAIL", _build_fail_reason(build)
     if "gradle" in needed and needed == ["gradle"]:
-        return ("PASS", "构建成功") if build.get("success") else ("FAIL", "增量构建失败")
+        return ("PASS", "构建成功") if build.get("success") else ("FAIL", _build_fail_reason(build))
 
     if runtime.get("crash"):
-        return "FAIL", "logcat 出现 FATAL/Crash"
+        return "FAIL", _runtime_fail_reason(runtime, "logcat 出现 FATAL/Crash")
     if runtime.get("anr"):
-        return "FAIL", "logcat 出现 ANR"
+        return "FAIL", _runtime_fail_reason(runtime, "logcat 出现 ANR")
     if "MissingBinding" in (runtime.get("logcat") or "") or "UnsatisfiedDependency" in (runtime.get("logcat") or ""):
         return "FAIL", "发现 Hilt/Dagger 绑定缺失"
     if "Resources$NotFoundException" in (runtime.get("logcat") or ""):

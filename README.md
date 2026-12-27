@@ -15,7 +15,7 @@
   </tr>
 </table>
 
-DroidVerify Loop，简称 DVL，是给 Android 工程用的交付验收工具。改完代码之后，它根据这次改动去编译、安装、启动，并收集日志、界面控件树和截图，最后写出一份能复查的报告。
+DroidVerify Loop，简称 DVL，是给 Android 工程用的交付验收工具。当前版本 **0.1.1**。改完代码之后，它根据这次改动去编译、安装、启动，并收集日志、界面控件树和截图，最后写出一份能复查的报告。
 
 它面向 Android 工程师，也面向用辅助工具改代码的个人和团队。常见问题是：代码看起来没问题，或者 Gradle 显示编译通过，合入后才发现依赖注入失败、资源缺失、界面错位、冷启动崩溃、ANR，或者其实是构建环境自己出了故障。
 
@@ -30,7 +30,16 @@ DVL 有两个用法，执行检查的都是同一条命令 `dvl verify`：
 - **离线配置工具版**：不依赖对话助手。在 Android Studio 里点一下，或在终端里自己跑。
 - **Agent 版**：给能读文件、能执行本地命令的编程助手用。安装后，改完 Android 代码由它做收尾验收。
 
-两个版本最后都调用同一套本地检查流程。缺日志、缺截图或缺控件树时，结论不能是 `PASS`。
+两个版本最后都调用同一套本地检查流程。缺日志、缺截图或缺控件树时，结论不能是 `PASS`。失败或阻塞的报告会写出具体原因、修复方案、修复方法和修复路径。`PASS` 报告可以保持简短。
+
+## 版本
+
+| 版本 | 日期 | 变更 |
+| --- | --- | --- |
+| 0.1.0 | 2026-12-27 | 初始版本：离线配置工具版与 Agent 版验收，Studio 运行配置，以及在线规则和证据门禁。 |
+| 0.1.1 | 2026-12-27 | 失败或阻塞报告写出构建日志等原因、修复方案、修复方法和修复路径；新增 `dvl update`，已安装用户可同步远程版本。 |
+
+以后的修复按 0.1.2 到 0.1.9 递增，再进入 0.2.0。
 
 ## 两个版本对照
 
@@ -196,6 +205,7 @@ dvl verify --mode offline
 
 - 你改过代码：按这次改动做完整检查。
 - 你没有改业务代码：同步配置并启动应用。
+- 如果结论是 `FAIL`、`PARTIAL` 或 `BLOCKED`：每一项都会写原因、修复方案、修复方法和修复路径。构建失败时，原因里会带上 Gradle 日志中的真实报错，而不只写 `sync-build-failed`。
 
 没有 `adb` 或设备时，编译检查仍可进行，运行检查会停在 `BLOCKED`。
 
@@ -305,6 +315,14 @@ dvl install --project /path/to/your-android-app
 ```
 
 `bash install.sh` 会安装命令行工具，并把说明书写到本机常见目录。`dvl install --project` 会在该 Android 工程里生成配置和 Studio 脚本。
+
+已经安装过的用户，之后用下面这条命令同步最新版本，不必再手工重装：
+
+```bash
+dvl update
+```
+
+`dvl update` 会读取 `~/.dvl/install-state.json` 里记录的安装源。如果当时是从本地 clone 安装，并且这个目录还在，它就在该 clone 里获取远程 `main` 并快进，再重新安装。如果本地源已经不在，它会从 https://github.com/chenweihu1024/droidverify_loop 的 `main` 更新到 `~/.dvl/src/droidverify_loop`，再安装到本机。
 
 ### 使用 Agent 版
 
@@ -422,6 +440,7 @@ dvl verify --level L2
 bash install.sh --offline-only
 bash install.sh
 dvl install --project /path/to/your-android-app
+dvl update
 dvl init
 dvl verify --mode offline
 dvl verify --mode online

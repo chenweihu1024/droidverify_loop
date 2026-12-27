@@ -70,6 +70,9 @@ class CheckVerdict:
     evidence_type: list[str]
     result: str
     reason: str
+    fix_plan: str = ""
+    fix_method: str = ""
+    fix_path: str = ""
 
 
 @dataclass
