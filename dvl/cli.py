@@ -34,20 +34,20 @@ def build_parser() -> argparse.ArgumentParser:
         "--mode",
         default="auto",
         choices=["auto", "offline", "online"],
-        help="offline=Studio 离线验收；online=Agent 在线专项；auto=装过在线版则 online",
+        help="offline=Studio 离线配置工具验收；online=Agent 在线专项；auto=装过在线版则 online",
     )
 
     p_install = sub.add_parser("install", help="安装 CLI，并按需写入在线版 Agent 说明书")
     p_install.add_argument("--source", default=".", help="DVL 仓库根目录")
     p_install.add_argument("--home", default=None, help="安装目标家目录，默认当前用户")
     p_install.add_argument("--project", default=None, help="同时初始化的 Android 工程根目录")
-    p_install.add_argument("--offline-only", action="store_true", help="只装离线 CLI，不写 Agent 说明书")
+    p_install.add_argument("--offline-only", action="store_true", help="只装离线配置工具 CLI，不写 Agent 说明书")
     p_install.add_argument("--skip-pip", action="store_true", help="跳过 pip install，供已安装环境或测试使用")
 
     p_mcp = sub.add_parser("mcp", help="以 Content-Length 帧的 stdio MCP Server 提供工具")
     p_mcp.add_argument("--project", default=".", help="默认工程根目录")
 
-    p_studio = sub.add_parser("studio-setup", help="重新生成 Android Studio 运行配置和离线验收脚本")
+    p_studio = sub.add_parser("studio-setup", help="重新生成 Android Studio 运行配置和离线配置工具验收脚本")
     p_studio.add_argument("--project", default=".", help="Android 工程根目录")
     p_studio.add_argument(
         "--write-idea",

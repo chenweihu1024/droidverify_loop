@@ -3,14 +3,14 @@
 <table>
   <tr>
     <td align="center">
-      <img src="docs/images/offline.jpg" alt="离线版" width="420" />
+      <img src="docs/images/offline.jpg" alt="离线配置工具版" width="420" />
       <br />
-      离线版
+      离线配置工具版
     </td>
     <td align="center">
-      <img src="docs/images/agent.jpg" alt="在线版" width="420" />
+      <img src="docs/images/agent.jpg" alt="Agent 版" width="420" />
       <br />
-      在线版
+      Agent 版
     </td>
   </tr>
 </table>
@@ -27,10 +27,26 @@ DVL 不修改业务代码，也不改 `build.gradle`。初始化后会写入 `.d
 
 DVL 有两个用法，执行检查的都是同一条命令 `dvl verify`：
 
-- **离线版**：不依赖对话助手。在 Android Studio 里点一下，或在终端里自己跑。
+- **离线配置工具版**：不依赖对话助手。在 Android Studio 里点一下，或在终端里自己跑。
 - **Agent 版**：给能读文件、能执行本地命令的编程助手用。安装后，改完 Android 代码由它做收尾验收。
 
 两个版本最后都调用同一套本地检查流程。缺日志、缺截图或缺控件树时，结论不能是 `PASS`。
+
+## 两个版本对照
+
+| 对照项 | 离线配置工具版 | Agent 版 |
+| --- | --- | --- |
+| 谁来启动 | 人在 Android Studio 点 `DVL Verify`，或自己在终端执行 | 能读文件、能跑本地命令的编程助手 |
+| 是否必须有 Agent | 不需要 | 需要 |
+| 命令 | `dvl verify --mode offline` | `dvl impact`、`dvl verify --mode online`、`dvl status`、`dvl gate` |
+| 检查什么 | 按本次改动编译，收集 logcat、控件树和截图，检查崩溃、ANR、控件缺失或不可见 | 离线配置工具版的运行取证，再加上在线专项规则和门禁 |
+| 新的在线规则 | 不跑 | 会跑：语法、资源引用、Manifest、生命周期、主线程阻塞、Intent extra、协程泄漏、R8 keep、依赖和 minSdk |
+| 页面级证据 | 冷启动启动页并取证 | 改动的 Activity、Fragment 或页面必须打开；打不开只能是 `PARTIAL` 或 `BLOCKED` |
+| Manifest 合并 | 构建时记录合并产物，不作为单独门禁 | 核对合并后的 Manifest，启动组件必须仍可解析 |
+| 测试 | 不跑单元测试 | 生产代码变更且工程里已有单元测试时，必须跑出真实测试日志 |
+| 独立复核 | 不要求 | 根 Gradle、依赖、Manifest 组件、Application 变更必须留下只读复核记录 |
+| impact / status / gate | 不走这条链 | 必须走。`dvl gate` 退出码不是 0 就不能说完成 |
+| 何时可以说 PASS | 必验项都有同一次运行的证据，并且没有发现失败 | 同样要求证据齐全，并且 `dvl gate` 退出 0。缺证据、页面没打开、测试没跑起来、复核缺失、或取证后又改了代码，都不能说 PASS |
 
 ---
 
@@ -106,13 +122,13 @@ DVL 的做法是：先看这次 `git diff` 改了什么，再按风险决定查�
 
 ---
 
-## 离线版
+## 离线配置工具版
 
-![离线版示意图](docs/images/offline.jpg)
+![离线配置工具版示意图](docs/images/offline.jpg)
 
-离线版给不使用对话助手的人。你在 Android Studio 里点 `DVL Verify`，或在终端执行 `dvl verify --mode offline`。它不需要联网去调用模型。
+离线配置工具版给不使用对话助手的人。你在 Android Studio 里点 `DVL Verify`，或在终端执行 `dvl verify --mode offline`。它不需要联网去调用模型。
 
-离线版会做这些事：
+离线配置工具版会做这些事：
 
 - 先读这次本地改动
 - 有改动时，按风险编译，并在同一次运行里收集 logcat、界面控件树和截图
@@ -121,9 +137,9 @@ DVL 的做法是：先看这次 `git diff` 改了什么，再按风险决定查�
 - 写出报告和复现命令
 - 没有业务改动时，同步配置并启动应用
 
-Gradle 自己只能说明代码能编过。Android Studio 的 Run 自己只能打开应用。离线版要回答的是：这次改动有没有把应用跑坏。
+Gradle 自己只能说明代码能编过。Android Studio 的 Run 自己只能打开应用。离线配置工具版要回答的是：这次改动有没有把应用跑坏。
 
-### 安装离线版
+### 安装离线配置工具版
 
 1. 确认已安装 Python 3.10 或更高版本：
 
@@ -131,7 +147,7 @@ Gradle 自己只能说明代码能编过。Android Studio 的 Run 自己只能�
 python3 --version
 ```
 
-2. 下载代码，并只安装离线版：
+2. 下载代码，并只安装离线配置工具版：
 
 ```bash
 git clone <DVL仓库地址>
@@ -166,7 +182,7 @@ dvl init
 
 5. 用 Android Studio 打开这个工程。正常路径到这里就可以，不必再手工添加 Tools | External Tools。
 
-### 使用离线版
+### 使用离线配置工具版
 
 在 Android Studio 运行配置里选择 `DVL Verify`，再点 Run。
 
@@ -238,19 +254,38 @@ dvl untrack-git
 
 Agent 版给 Cursor、Claude Code、Codex 这类能读文件、能执行本地命令的编程助手。它沿用“先安装说明，再按改动做收尾检查”的用法。真正执行编译、装包、取证和写报告的，仍是本地的 `dvl verify`。
 
-Agent 版会按你本地改过的文件做 Android 专项检查，并且这些规则会在 `dvl verify --mode online` 里真正执行：
+Agent 版会按你本地改过的文件做 Android 专项检查。这些规则会在 `dvl verify --mode online` 里真正执行，并影响裁决；只写在说明书里、运行时不跑的条目不算数。
 
-- Kotlin / Java 语法、未解析引用、资源 id 和资源名
-- Manifest 的 exported、permission、intent-filter，以及合并后的启动组件
-- Gradle、依赖、minSdk
-- Activity、Fragment、Compose、布局：打开改动页面，而不只启动首页
-- 生命周期未解除注册、主线程阻塞、可空 Intent extra、协程泄漏
-- LiveData、Flow、协程
-- ProGuard / R8 keep 缺口
-- 工程里已有的单元测试和真实测试日志
+在线规则包括：
+
+- Kotlin / Java 语法不配对，以及明显未解析的引用
+- 资源 id、layout、string、drawable 引用错误
+- Manifest 的 exported、permission、intent-filter
+- 生命周期注册后没有对应解除
+- 主线程阻塞、可空 Intent extra、协程作用域泄漏
+- 开启 minify 时的 ProGuard / R8 keep 缺口
+- 依赖缺版本，或 minSdk 高于 compileSdk
+- LiveData、Flow、协程路径上的崩溃和卡死
 - logcat、截图、界面控件树、ANR
 
-如果改了工程根目录的 Gradle 配置、依赖、Manifest 组件或 Application，必须留下只读独立复核记录。证据绑定当前 diff，代码再改旧报告作废。
+页面级证据：改动的 Activity、Fragment、布局或 Compose 页面必须打开，不能只冷启动首页。页面打不开时，结论只能是 `PARTIAL` 或 `BLOCKED`，不能是 `PASS`。
+
+Manifest 合并：构建后读取合并 Manifest，确认启动组件仍可解析。没有合并产物时，不能假装已经核对过。
+
+测试：生产代码有变更，并且工程里已经有单元测试时，会跑这些测试并要求真实测试日志。测试跑不起来、测试数为 0、或日志显示失败，都不能 `PASS`。
+
+独立复核：改了工程根目录的 Gradle、依赖、Manifest 组件或 Application 时，会留下只读复核记录。门禁会检查这份记录。
+
+证据门禁按这个顺序收尾：
+
+```bash
+dvl impact
+dvl verify --mode online
+dvl status
+dvl gate
+```
+
+`dvl impact` 列出这次改了什么、风险标签、要打开的页面和 diff 指纹。`dvl status` 列出还缺什么证据，以及旧报告是否已经过期；它只读，退出码是 0。`dvl gate` 只有在证据齐全、指纹仍对应当前 diff、结论为 `PASS` 时才退出 0，否则退出 1。证据绑定当前 diff，代码再改，旧报告作废。
 
 ### 安装 Agent 版
 
@@ -258,7 +293,7 @@ Agent 版会按你本地改过的文件做 Android 专项检查，并且这些�
 
 把下面这句话发给它，并把仓库地址换成你拿到的地址：
 
-> 请从 \<DVL仓库地址\> 安装全部 DVL（离线版和 Agent 版），读取仓库里的 AGENT_PROMPT.md，并把 DVL 接入 Android Studio。安装和环境检查由你完成，完成后告诉我可以直接怎么用。
+> 请从 \<DVL仓库地址\> 安装全部 DVL（离线配置工具版和 Agent 版），读取仓库里的 AGENT_PROMPT.md，并把 DVL 接入 Android Studio。安装和环境检查由你完成，完成后告诉我可以直接怎么用。
 
 对应命令是：
 
@@ -286,9 +321,9 @@ dvl status
 dvl gate
 ```
 
-`dvl impact` 列出这次改了什么。`dvl status` 列出还缺什么证据，只读且退出 0。`dvl gate` 只有在证据齐全、指纹仍对应当前 diff、结论为 `PASS` 时才退出 0。然后阅读 `.dvl/dvl-state/07_report.md`，把结论和复现命令告诉你。没有跑过的检查，不能写成已经验证。缺证据时不能说通过。**`dvl gate` 退出码不是 0 时，不能说完成。**
+然后阅读 `.dvl/dvl-state/07_report.md`，把结论和复现命令告诉你。没有跑过的检查，不能写成已经验证。缺证据时不能说通过。**`dvl gate` 退出码不是 0 时，不能说完成。**
 
-Android Studio 里的 `DVL Verify` 按钮始终走离线版。Agent 会话里的收尾检查走 Agent 版。
+Android Studio 里的 `DVL Verify` 按钮始终走离线配置工具版。Agent 会话里的收尾检查走 Agent 版。
 
 如果宿主使用 MCP，服务命令是：
 

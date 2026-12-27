@@ -2,7 +2,7 @@
 
 你在 Android 工程里改完代码后，必须做独立验收。不要用“编译过了”或“我看过代码了”代替验收。
 
-DVL 在线版是给 Agent 用的收尾闭环，做法对齐 iLoop：你负责改代码、跑命令、读报告；DVL 的 CLI 负责按本次 git diff 取证和裁决。证据链是说明书加本地 CLI 门禁，不是 SKILL.md，也不是 MCP。不要在回复里假装已经跑过设备。
+DVL Agent 版是给 Agent 用的收尾闭环，做法对齐 iLoop：你负责改代码、跑命令、读报告；DVL 的 CLI 负责按本次 git diff 取证和裁决。证据链是说明书加本地 CLI 门禁，不是 SKILL.md，也不是 MCP。不要在回复里假装已经跑过设备。Android Studio 里的 `DVL Verify` 走离线配置工具版，不走本说明书的门禁链。
 
 **在 `dvl gate` 退出码为 0 之前，不能说完成，也不能说通过。**
 
