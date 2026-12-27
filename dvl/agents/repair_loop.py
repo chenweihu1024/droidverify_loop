@@ -7,6 +7,7 @@ in the user's dialog. After that agent edits, verification is rerun.
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import re
@@ -244,6 +245,7 @@ def prepare_host_repair(
 
     before = previous.get("source_snapshot") or {}
     after = snapshot_sources(project_root)
+    attempts_log = list(previous.get("attempts") or [])
     if before:
         detected = classify_high_risk_repair(project_root, before, after, scope)
         if detected:
@@ -297,6 +299,25 @@ def prepare_host_repair(
         if problem["id"] not in unfixed_ids and problem["id"] not in fixed_ids
     ]
     current_problem = pending[0] if pending else None
+    if before:
+        newly_fixed = [
+            item
+            for item in fixed
+            if item.get("id") in previous_ids and item.get("id") not in {entry.get("id") for entry in (previous.get("fixed") or [])}
+        ]
+        target = (previous.get("current_problem") or {})
+        problem_id = target.get("id")
+        attempts_log.append(
+            {
+                "n": len(attempts_log) + 1,
+                "problem_id": problem_id,
+                "fixed": (newly_fixed[0].get("summary") if newly_fixed else None)
+                or target.get("summary")
+                or "本次修复尝试",
+                "cleared": bool(newly_fixed),
+                "diff": source_diff(before, after),
+            }
+        )
     brief = build_repair_brief(
         level=level,
         pending=pending,
@@ -319,6 +340,7 @@ def prepare_host_repair(
         "pending": pending,
         "current_problem": current_problem,
         "attempt_counts": attempts,
+        "attempts": attempts_log,
         "high_risk": high_risk,
         "high_risk_happened": bool(high_risk),
         "brief_path": str(brief_path),
@@ -457,6 +479,19 @@ def _read_json(path: Path) -> dict[str, Any]:
 def _module_of(path: str) -> str:
     parts = path.replace("\\", "/").split("/")
     return parts[0] if parts else path
+
+
+def source_diff(before: dict[str, str], after: dict[str, str]) -> str:
+    chunks: list[str] = []
+    for path in sorted(set(before) | set(after)):
+        old = (before.get(path) or "").splitlines(keepends=True)
+        new = (after.get(path) or "").splitlines(keepends=True)
+        if old == new:
+            continue
+        chunks.extend(
+            difflib.unified_diff(old, new, fromfile=f"a/{path}", tofile=f"b/{path}")
+        )
+    return "".join(chunks)
 
 
 def _changed_text(before: str, after: str) -> str:

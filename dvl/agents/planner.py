@@ -19,9 +19,14 @@ def plan_checks(
 ) -> VerifyPlan:
     checks: list[AcceptanceCheck] = []
     idx = 1
+    seen_requirements: set[str] = set()
 
     def add(requirement: str, evidence: list[str], target: str = "", source: str = "planner") -> None:
         nonlocal idx
+        key = (requirement or "").strip()
+        if not key or key in seen_requirements:
+            return
+        seen_requirements.add(key)
         checks.append(
             AcceptanceCheck(
                 id=f"chk_{idx:02d}",
