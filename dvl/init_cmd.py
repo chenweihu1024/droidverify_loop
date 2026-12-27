@@ -54,8 +54,10 @@ def init_project(project_root: Path) -> dict:
         created.append(str(lessons))
 
     prompt_path = dvl_dir(root) / AGENT_PROMPT_NAME
-    if not prompt_path.exists():
-        prompt_path.write_text(bundled_agent_prompt(), encoding="utf-8")
+    prompt_text = bundled_agent_prompt()
+    previous = prompt_path.read_text(encoding="utf-8") if prompt_path.exists() else None
+    if previous != prompt_text:
+        prompt_path.write_text(prompt_text, encoding="utf-8")
         created.append(str(prompt_path))
 
     studio = write_studio_files(root, write_idea=True)

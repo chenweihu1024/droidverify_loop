@@ -75,3 +75,13 @@ def test_cli_init_on_fixture_detects_ids(tmp_path: Path, capsys):
     config = yaml.safe_load((project / ".dvl/config.yaml").read_text(encoding="utf-8"))
     assert config["project"]["application_id"] == "com.example.app"
     assert (project / ".dvl/studio/dvl-verify.sh").exists()
+    prompt = (project / ".dvl/AGENT_PROMPT.md").read_text(encoding="utf-8")
+    assert "用 L2 权限验收" in prompt
+    assert "一次修一个能修的问题" in prompt
+    assert "每个问题最多尝试 3 次" in prompt
+    assert "dvl gate" in prompt
+    assert "用户不必再重复" in prompt
+    (project / ".dvl/AGENT_PROMPT.md").write_text("old prompt\n", encoding="utf-8")
+    assert main(["init", "--project", str(project)]) == 0
+    refreshed = (project / ".dvl/AGENT_PROMPT.md").read_text(encoding="utf-8")
+    assert refreshed == prompt

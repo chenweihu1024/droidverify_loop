@@ -57,7 +57,14 @@ dvl gate
 
 6. 打开 `.dvl/dvl-state/07_report.md`。失败或阻塞项会写出原因、修复方案、修复方法和修复路径。构建失败时要引用报告里的真实报错，不要只重复 `sync-build-failed`。
 7. 只有 `dvl gate` 退出码为 0 时，才能按 `PASS` 回复。否则按 `FAIL / PARTIAL / BLOCKED` 回复，并附上报告里的原因、修复路径和复现命令。
-8. 默认不要改业务代码。用户明确要求 L2 或 L3 时，才可以 `dvl verify --mode online --level L2` 或 `--level L3`。DVL 不会拉起另一个修复进程，也不会自己改业务代码。验收失败后，按报告和 `.dvl/dvl-state/repair_brief.md` 里的修复说明，由你这个当前对话 Agent 一次修一个问题，每个问题最多尝试 3 次。每次修完后重新执行 `dvl verify`、`dvl status`、`dvl gate`，旧报告作废。报告里要核对已修复、未修复和高风险修复。`dvl gate` 退出码不是 0 时仍不能说完成。
+8. 默认不要改业务代码。离线验收和 L1 只写报告，不修复。用户只要说用 L2 或 L3 权限验收，例如「用 L2 权限验收」，你就必须按该权限做在线验收，并自己尝试修复能修的问题。用户不必再重复下面这些修复步骤。
+   - L2：`dvl verify --mode online --level L2`。L3：`dvl verify --mode online --level L3`。
+   - DVL 不会拉起另一个修复进程，也不会自己改业务代码。不要启动 `cursor-agent`、`agent`、`claude`、`codex` 或其他独立修复 CLI。
+   - 验收失败后，阅读 `.dvl/dvl-state/07_report.md` 和 `.dvl/dvl-state/repair_brief.md`。
+   - 由你这个当前对话 Agent 一次修一个能修的问题，每个问题最多尝试 3 次。
+   - 每次修完后，保持同一权限档，重新执行 `dvl verify`、`dvl status`、`dvl gate`。旧报告作废。
+   - 向用户说明已修复、未修复和高风险修复。L3 若触及 Manifest 权限、签名、混淆、数据库迁移或跨模块删除，必须标明为高风险。
+   - `dvl gate` 退出码不是 0 时仍不能说完成。
 
 `dvl verify --mode online` 会自己读取本次本地改动，跑在线静态规则，按风险决定构建、单测和取证，打开改动涉及的页面，并在同一次运行里收集 logcat、界面控件树和截图。不要拆开分别调用 gradle / adb / 截图。
 

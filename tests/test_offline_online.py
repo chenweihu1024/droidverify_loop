@@ -147,6 +147,8 @@ def test_installer_writes_online_host_prompts(tmp_path: Path):
         assert "dvl verify --mode online" in text
         assert "dvl gate" in text
         assert "不能说完成" in text
+        assert "用 L2 权限验收" in text
+        assert "一次修一个能修的问题" in text
     assert resolve_mode("auto", home=home) == "online"
     assert (home / ".dvl" / "install-state.json").is_file()
 
