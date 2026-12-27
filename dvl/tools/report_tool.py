@@ -21,8 +21,17 @@ def render_markdown(verdict: dict[str, Any], evidence_dir: Path, extra: dict[str
         f"- 轮次: {verdict.get('round')}",
         f"- 下一步: `{verdict.get('next_action')}`",
         f"- 错误指纹: `{verdict.get('error_signature_hash')}`",
+        f"- Diff 指纹: `{verdict.get('diff_fingerprint')}`",
         "",
     ]
+    gate = verdict.get("gate") or extra.get("gate")
+    if gate:
+        lines.extend(
+            [
+                f"- 门禁: `{'PASS' if gate.get('passed') else 'FAIL'}`",
+                "",
+            ]
+        )
     if verdict.get("summary"):
         lines.extend([f"- 摘要: {verdict.get('summary')}", ""])
     lines.extend(

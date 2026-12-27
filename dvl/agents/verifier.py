@@ -47,6 +47,11 @@ def _has_evidence(needed: list[str], bundle: dict[str, Any]) -> tuple[bool, list
         "ui_tree": bool(bundle.get("ui_nodes") is not None and bundle.get("ui_ok")),
         "screenshot": bool(bundle.get("screenshot_ok")),
         "perf": bool(bundle.get("perf")),
+        "static_rules": bool(bundle.get("static_rules_ran")),
+        "manifest_merge": bool(bundle.get("manifest_available")),
+        "page": bool(bundle.get("pages_recorded")),
+        "unit_tests": bool(bundle.get("unit_tests_ok_or_absent")),
+        "review": bool(bundle.get("review_recorded")),
     }
     for item in needed:
         if not mapping.get(item, False):
@@ -64,6 +69,10 @@ def verify(
     build = evidence.read_json("03_build_evidence.json") or {}
     device = evidence.read_json("04_device_context.json") or {}
     runtime = evidence.read_json("05_runtime_evidence/summary.json") or {}
+    static_rules = evidence.read_json("02_static_rules.json") or {}
+    tests = evidence.read_json("03_test_evidence.json") or {}
+    review = evidence.read_json("06_review.json") or {}
+    scope = evidence.read_json("01_change_scope.json") or {}
 
     notes: list[str] = []
     checks_out: list[CheckVerdict] = []
@@ -83,6 +92,11 @@ def verify(
         "ui_nodes": runtime.get("ui_nodes"),
         "screenshot_ok": bool(runtime.get("screenshot_ok")),
         "perf": runtime.get("perf"),
+        "static_rules_ran": bool(static_rules.get("ran")),
+        "manifest_available": bool((build.get("manifest_judgment") or {}).get("available")),
+        "pages_recorded": bool(runtime.get("pages") is not None),
+        "unit_tests_ok_or_absent": (not tests.get("required")) or bool(tests.get("log")),
+        "review_recorded": bool(review.get("recorded")),
     }
 
     env_blocked = build.get("blocked_env") or device.get("blocker_type") == "ENV_DEVICE"
@@ -118,7 +132,9 @@ def verify(
             any_partial = True
             continue
 
-        if device.get("blocker_type") == "ENV_DEVICE" and any(x in needed for x in ("logcat", "ui_tree", "screenshot", "perf")):
+        if device.get("blocker_type") == "ENV_DEVICE" and any(
+            x in needed for x in ("logcat", "ui_tree", "screenshot", "perf", "page")
+        ):
             checks_out.append(
                 CheckVerdict(
                     id=raw["id"],
@@ -145,7 +161,7 @@ def verify(
             any_partial = True
             continue
 
-        result, reason = _judge_check(raw, build, runtime)
+        result, reason = _judge_check(raw, build, runtime, static_rules, tests, review, plan)
         if result == "FAIL":
             any_fail = True
         if result == "PARTIAL":
@@ -159,6 +175,12 @@ def verify(
                 reason=reason,
             )
         )
+
+    stored_fp = scope.get("diff_fingerprint") or plan.get("diff_fingerprint")
+    current_fp = plan.get("current_fingerprint") or stored_fp
+    if stored_fp and current_fp and stored_fp != current_fp:
+        notes.append("证据指纹与当前 diff 不一致，旧报告作废")
+        same_run = False
 
     if not same_run:
         status = "PARTIAL"
@@ -218,8 +240,59 @@ def _fail_blocker(runtime: dict) -> str:
     return "RUNTIME_CRASH"
 
 
-def _judge_check(raw: dict, build: dict, runtime: dict) -> tuple[str, str]:
+def _judge_check(
+    raw: dict,
+    build: dict,
+    runtime: dict,
+    static_rules: dict | None = None,
+    tests: dict | None = None,
+    review: dict | None = None,
+    plan: dict | None = None,
+) -> tuple[str, str]:
     needed = raw.get("evidence_type") or []
+    static_rules = static_rules or {}
+    tests = tests or {}
+    review = review or {}
+    plan = plan or {}
+    if "static_rules" in needed:
+        if not static_rules.get("ran"):
+            return "PARTIAL", "在线静态规则没有执行，禁止判 PASS"
+        blocking = static_rules.get("blocking") or []
+        if blocking:
+            first = blocking[0]
+            return "FAIL", f"{first.get('path')}: {first.get('message')}"
+        return "PASS", "在线静态规则已执行，未发现阻断问题"
+    if "manifest_merge" in needed:
+        judgment = build.get("manifest_judgment") or {}
+        if not judgment.get("available"):
+            return "PARTIAL", "缺少合并 Manifest，禁止判 PASS"
+        if not judgment.get("launch_resolves"):
+            return "FAIL", judgment.get("reason") or "合并后启动组件无法解析"
+        return "PASS", judgment.get("reason") or "合并 Manifest 中启动组件仍可解析"
+    if "unit_tests" in needed:
+        if not tests.get("required"):
+            return "PASS", "工程没有单元测试，本次不要求测试日志"
+        if not tests.get("log"):
+            return "PARTIAL", "缺少真实测试日志，禁止判 PASS"
+        if not tests.get("ok"):
+            return "FAIL", tests.get("reason") or "单元测试未通过"
+        return "PASS", tests.get("reason") or "单元测试通过"
+    if "review" in needed:
+        if not review.get("recorded"):
+            return "PARTIAL", "高风险改动缺少独立复核记录，禁止判 PASS"
+        if review.get("status") != "pass":
+            return "FAIL", "独立复核未通过"
+        return "PASS", "高风险改动已完成只读独立复核"
+    if "page" in needed:
+        pages = runtime.get("pages") or []
+        needed_pages = plan.get("pages") or []
+        opened = {p.get("name") for p in pages if p.get("opened")}
+        missing = [t.get("name") for t in needed_pages if t.get("name") not in opened]
+        if missing:
+            return "PARTIAL", "页面未能打开: " + ", ".join(str(x) for x in missing)
+        unreachable = [p for p in pages if p.get("opened") is False]
+        if unreachable:
+            return "PARTIAL", "页面未能打开: " + ", ".join(p.get("name") or "?" for p in unreachable)
     if "gradle" in needed and not build.get("success") and needed == ["gradle"]:
         return "FAIL", "增量构建失败"
     if "gradle" in needed and needed == ["gradle"]:

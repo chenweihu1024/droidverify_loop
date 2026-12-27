@@ -42,10 +42,18 @@ def _happy_runner(project: Path) -> FakeRunner:
         return CommandResult(argv=argv, returncode=proc.returncode, stdout=proc.stdout, stderr=proc.stderr)
 
     runner.on(lambda argv: argv and argv[0] == "git", git_handler)
-    runner.on(
-        argv_has("gradlew"),
-        lambda argv: CommandResult(argv=argv, returncode=0, stdout="BUILD SUCCESSFUL\n", stderr=""),
-    )
+    def gradle_ok(argv):
+        merged = project / "app/build/intermediates/merged_manifest/debug/AndroidManifest.xml"
+        merged.parent.mkdir(parents=True, exist_ok=True)
+        source = project / "app/src/main/AndroidManifest.xml"
+        if source.is_file():
+            merged.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+        stdout = "BUILD SUCCESSFUL\n"
+        if any("test" in str(part).lower() and "UnitTest" in str(part) for part in argv):
+            stdout = "BUILD SUCCESSFUL\n3 tests completed, 0 failed\n"
+        return CommandResult(argv=argv, returncode=0, stdout=stdout, stderr="")
+
+    runner.on(argv_has("gradlew"), gradle_ok)
 
     def devices(argv):
         return CommandResult(

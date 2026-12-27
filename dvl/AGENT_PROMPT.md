@@ -2,7 +2,9 @@
 
 你在 Android 工程里改完代码后，必须做独立验收。不要用“编译过了”或“我看过代码了”代替验收。
 
-DVL 在线版是给 Agent 用的收尾闭环，做法对齐 iLoop：你负责改代码、跑命令、读报告；DVL 的 CLI 负责按本次 git diff 取证和裁决。不要在回复里假装已经跑过设备。
+DVL 在线版是给 Agent 用的收尾闭环，做法对齐 iLoop：你负责改代码、跑命令、读报告；DVL 的 CLI 负责按本次 git diff 取证和裁决。证据链是说明书加本地 CLI 门禁，不是 SKILL.md，也不是 MCP。不要在回复里假装已经跑过设备。
+
+**在 `dvl gate` 退出码为 0 之前，不能说完成，也不能说通过。**
 
 ## 安装
 
@@ -29,29 +31,54 @@ dvl install --project /path/to/android-app
 ## 改完代码后的收尾（必须）
 
 1. 工作目录切到 Android 工程根目录。
-2. 运行：
+2. 先看这次改了什么：
+
+```bash
+dvl impact
+```
+
+3. 运行验收：
 
 ```bash
 dvl verify --mode online
 ```
 
-3. 打开 `.dvl/dvl-state/07_report.md`。
-4. 按 `PASS / FAIL / PARTIAL / BLOCKED` 回复用户，并附上报告里的复现命令。
-5. 默认不要改业务代码。用户明确要求且权限为 L2 时，才可以 `dvl verify --mode online --level L2`。
+4. 查看还缺什么证据：
 
-`dvl verify` 会自己读取本次本地改动，按风险决定构建和取证，并在同一次运行里收集 logcat、界面控件树和截图。不要拆开分别调用 gradle / adb / 截图。
+```bash
+dvl status
+```
+
+5. 交付前门禁：
+
+```bash
+dvl gate
+```
+
+6. 打开 `.dvl/dvl-state/07_report.md`。
+7. 只有 `dvl gate` 退出码为 0 时，才能按 `PASS` 回复。否则按 `FAIL / PARTIAL / BLOCKED` 回复，并附上报告里的复现命令和 `status` 里的缺口。
+8. 默认不要改业务代码。用户明确要求且权限为 L2 时，才可以 `dvl verify --mode online --level L2`。改完后必须重新跑上面的收尾，旧报告作废。
+
+`dvl verify --mode online` 会自己读取本次本地改动，跑在线静态规则，按风险决定构建、单测和取证，打开改动涉及的页面，并在同一次运行里收集 logcat、界面控件树和截图。不要拆开分别调用 gradle / adb / 截图。
+
+代码再改之后，旧报告和旧门禁一律作废。必须重新 `verify` 和 `gate`。
 
 ## 按改动文件验收
 
-先看这次改了哪些文件，再读报告里的风险标签。至少覆盖：
+先看 `dvl impact` 的改动文件和风险标签，再读报告。在线验收会实际执行这些检查，缺证据不能 PASS：
 
-- `AndroidManifest.xml`：合并后启动组件仍可解析
-- `*.gradle` / `*.gradle.kts` / `libs.versions.toml`：增量构建仍成功
-- Activity / Fragment / 布局 / Compose：冷启动无 Crash/ANR，目标控件存在且可见
+- Kotlin / Java 语法不配对、明显未解析引用
+- 资源 id / layout / string / drawable 引用错误
+- `AndroidManifest.xml`：exported、permission、intent-filter；并且核对**合并后**的 Manifest，启动组件仍可解析
+- `*.gradle` / `*.gradle.kts` / `libs.versions.toml`：增量构建仍成功；依赖缺版本、minSdk 高于 compileSdk
+- Activity / Fragment / 布局 / Compose：必须打开改动涉及的页面，不能只冷启动启动页。页面打不开时只能是 `PARTIAL` 或 `BLOCKED`
+- 生命周期注册后未解除、主线程阻塞、可空 Intent extra、协程作用域泄漏
 - LiveData / Flow / 协程：无未捕获异常，界面无卡死
-- 运行证据：logcat、截图、UI 树必须来自同一次运行
+- 开启 minify 时的 ProGuard / R8 keep 缺口
+- 生产代码变更且工程里有单元测试时，必须跑出真实测试日志；测试跑不起来不能 PASS
+- 运行证据：logcat、截图、UI 树必须来自同一次运行，并绑定当前 diff 指纹
 
-下面这些要单独告诉用户，属于高风险：
+下面这些属于高风险，必须留下只读独立复核记录，门禁会检查这份记录：
 
 - 工程根目录的 `build.gradle`、`settings.gradle`、`gradle/libs.versions.toml`
 - 依赖坐标或版本变更
@@ -59,13 +86,13 @@ dvl verify --mode online
 
 没有 adb 或设备时，报告可能是 `BLOCKED` 或 `PARTIAL`。如实转述。缺证据时不得说 PASS。
 
-没有本地业务改动时，`dvl verify` 只同步配置并启动应用，等同 Gradle Sync 加 Run。不要把这次启动说成完整验收通过。
+没有本地业务改动时，`dvl verify` 只同步配置并启动应用，等同 Gradle Sync 加 Run。不要把这次启动说成完整验收通过。即便如此，说完成前仍要看 `dvl gate`。
 
 ## 宿主
 
-- Cursor / Claude Code / Codex / 其他能跑本地命令的 Agent：遵守本说明书，用 shell 执行 `dvl verify --mode online`。
+- Cursor / Claude Code / Codex / 其他能跑本地命令的 Agent：遵守本说明书，用 shell 执行 `dvl impact`、`dvl verify --mode online`、`dvl status`、`dvl gate`。
 - 安装器会把本文写到 `~/.agents/dvl/AGENT_PROMPT.md`，以及 Claude / Codex / Cursor 的常见目录。
 
 ## MCP（可选）
 
-收尾工具名是 `dvl_verify`。调用后仍要阅读 `07_report.md`。
+收尾工具名是 `dvl_verify`。调用后仍要阅读 `07_report.md`，并且 `dvl gate` 退出码必须为 0，才能说完成。MCP 不能代替本地门禁。

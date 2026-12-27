@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from dvl.config import config_path
+from dvl.gate import collect_impact, collect_status, evaluate_gate, write_gate
 from dvl.git_ignore import disable_tracking, enable_tracking
 from dvl.init_cmd import init_project
 from dvl.install import install_dvl
@@ -65,6 +66,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_untrack = sub.add_parser("untrack-git", help="恢复默认：git 忽略 DVL 文件")
     p_untrack.add_argument("--project", default=".", help="Android 工程根目录")
+
+    p_impact = sub.add_parser("impact", help="查看本次改动、风险、页面和 diff 指纹")
+    p_impact.add_argument("--project", default=".", help="工程根目录")
+    p_impact.add_argument("--base", default="HEAD", help="git diff 基线")
+
+    p_status = sub.add_parser("status", help="查看证据是否齐全、是否过期；只读，退出 0")
+    p_status.add_argument("--project", default=".", help="工程根目录")
+    p_status.add_argument("--base", default="HEAD", help="git diff 基线")
+
+    p_gate = sub.add_parser("gate", help="交付门禁：证据齐全且结论 PASS 时退出 0")
+    p_gate.add_argument("--project", default=".", help="工程根目录")
+    p_gate.add_argument("--base", default="HEAD", help="git diff 基线")
     return parser
 
 
@@ -124,6 +137,21 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
+    if args.cmd == "impact":
+        root = Path(args.project)
+        print(json.dumps(collect_impact(root, base=args.base), ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "status":
+        root = Path(args.project)
+        print(json.dumps(collect_status(root, base=args.base), ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "gate":
+        root = Path(args.project)
+        payload = evaluate_gate(root, base=args.base)
+        if config_path(root).exists():
+            write_gate(root, payload)
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0 if payload.get("passed") else 1
     if args.cmd == "untrack-git":
         try:
             result = disable_tracking(Path(args.project))

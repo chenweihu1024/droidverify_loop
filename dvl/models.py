@@ -44,6 +44,7 @@ class ChangeScope:
     files: list[ChangedFile]
     risk_tags: list[str]
     diff_text: str = ""
+    diff_fingerprint: str = ""
 
 
 @dataclass

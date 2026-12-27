@@ -131,6 +131,7 @@ def test_online_verify_writes_mode_and_high_risk(tmp_path: Path):
     assert "PROJECT_GRADLE_CHANGED" in plan["high_risk"]
     assert any("高风险改动" in note for note in verdict.get("notes") or [])
     assert verdict["status"] == "PASS"
+    assert (project / ".dvl/dvl-state/06_review.json").is_file()
 
 
 def test_installer_writes_online_host_prompts(tmp_path: Path):
@@ -144,6 +145,8 @@ def test_installer_writes_online_host_prompts(tmp_path: Path):
         assert path.is_file()
         text = path.read_text(encoding="utf-8")
         assert "dvl verify --mode online" in text
+        assert "dvl gate" in text
+        assert "不能说完成" in text
     assert resolve_mode("auto", home=home) == "online"
     assert (home / ".dvl" / "install-state.json").is_file()
 
@@ -161,5 +164,8 @@ def test_cli_help_lists_install_and_mode():
     parser = __import__("dvl.cli", fromlist=["build_parser"]).build_parser()
     text = parser.format_help()
     assert "install" in text
+    assert "impact" in text
+    assert "status" in text
+    assert "gate" in text
     verify = parser._subparsers._group_actions[0].choices["verify"]
     assert "--mode" in verify.format_help()

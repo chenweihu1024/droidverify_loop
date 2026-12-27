@@ -73,6 +73,12 @@ def plan_checks(
             add("Flow/协程路径无未捕获异常或主线程卡死", ["logcat"])
         if "PROJECT_GRADLE_CHANGED" in tags or "DEPENDENCY_CHANGED" in tags:
             add("工程级 Gradle 或依赖变更后仍能完成增量构建", ["gradle"])
+        add("在线静态规则已执行，且没有阻断问题", ["static_rules"])
+        add("合并 Manifest 中启动组件仍可解析", ["manifest_merge"])
+        add("改动涉及的页面已经打开并留下运行证据", ["page", "logcat", "screenshot"])
+        add("生产代码变更时，若工程有单元测试则必须留下真实测试日志", ["unit_tests"])
+        if tags & {"PROJECT_GRADLE_CHANGED", "DEPENDENCY_CHANGED", "MANIFEST_CHANGED", "MULTIPROCESS_OR_INIT"}:
+            add("高风险改动已完成只读独立复核", ["review"])
 
     recalled = []
     for lesson in lessons:

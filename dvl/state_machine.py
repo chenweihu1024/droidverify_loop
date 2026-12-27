@@ -16,20 +16,27 @@ from typing import Any
 
 from dvl.agents.fixer import apply_whitelist_fix
 from dvl.agents.planner import plan_checks
+from dvl.agents.reviewer import needs_independent_review, review_high_risk
 from dvl.agents.verifier import ReadOnlyEvidence, verify
 from dvl.circuit_breaker import check_circuit_breaker
 from dvl.config import lessons_path, load_config, state_dir
+from dvl.gate import evaluate_gate, write_gate
 from dvl.models import to_dict
 from dvl.policy import high_risk_change, may_write_code, normalize_level
 from dvl.runner import CommandRunner, SubprocessRunner
 from dvl.tools.adb_tool import AdbTool
 from dvl.tools.android_static import inspect_manifest_merge, inspect_r8_usage
+from dvl.tools.fingerprint import diff_fingerprint
 from dvl.tools.git_tool import GitTool
 from dvl.tools.gradle_tool import GradleTool, check_env_fault
+from dvl.tools.manifest_judge import judge_merged_manifest
+from dvl.tools.online_rules import run_online_rules
+from dvl.tools.page_targets import collect_page_targets
 from dvl.tools.perf_tool import PerfTool
 from dvl.tools.playbook_store import PlaybookStore
 from dvl.tools.report_tool import render_markdown
 from dvl.tools.ui_tool import UiTool
+from dvl.tools.unit_tests import find_unit_test_files, judge_test_log, production_code_changed
 
 
 def _now_id() -> str:
@@ -76,6 +83,7 @@ class StateMachine:
             except json.JSONDecodeError:
                 pass
 
+        self.base = base
         last_verdict: dict[str, Any] | None = None
         max_rounds = 3
         # L1 只跑一轮；L2 才允许在熔断前重试。
@@ -160,6 +168,8 @@ class StateMachine:
             continue
 
         assert last_verdict is not None
+        if self.mode == "online":
+            last_verdict = self._apply_online_gate(last_verdict)
         return last_verdict
 
     def _run_once(self, run_id: str, round_no: int, base: str, level: str) -> dict[str, Any]:
@@ -172,28 +182,57 @@ class StateMachine:
         if not scope.files:
             return self._sync_and_launch(run_id, scope)
         # L3 不在这里短路整次验收：只读取证仍然有价值。高风险只阻止后续自动改代码。
+        static_rules = None
+        if self.mode == "online":
+            static_rules = run_online_rules(self.project_root, scope)
+            static_rules["run_id"] = run_id
+            static_rules["diff_fingerprint"] = getattr(scope, "diff_fingerprint", None)
+            _write_json(self.state / "02_static_rules.json", static_rules)
         self._step2_plan(run_id, scope)
         build = self._step3_build(run_id, scope)
+        if self.mode == "online":
+            self._step3_online_tests(run_id, scope, build)
         repro = build.get("repro_command") or "./gradlew assembleDebug --stacktrace"
 
         if build.get("blocked_env"):
             evidence = ReadOnlyEvidence(self.state)
             verdict = verify(evidence, run_id, round_no, repro)
             payload = to_dict(verdict)
+            payload["diff_fingerprint"] = getattr(scope, "diff_fingerprint", None)
             _write_json(self.state / "06_verdict.json", payload)
             self._step7_close(payload, scope)
             return payload
 
         device = self._step4_device(run_id, build)
         if device.get("ok"):
-            self._step5_runtime(run_id, device)
+            self._step5_runtime(run_id, device, scope)
             if "UI_CHANGED" in scope.risk_tags or any(f.category == "compose" for f in scope.files):
                 self._maybe_perf(device)
         else:
-            _write_json(
-                self.state / "05_runtime_evidence" / "summary.json",
-                {"run_id": run_id, "skipped": True, "reason": "no device"},
+            skipped = {"run_id": run_id, "skipped": True, "reason": "no device"}
+            if self.mode == "online":
+                skipped["pages"] = [
+                    {**page, "opened": False, "reason": "no device"}
+                    for page in collect_page_targets(
+                        self.project_root,
+                        scope,
+                        application_id=self.config["project"]["application_id"],
+                        launch_activity=self.config["project"]["launch_activity"],
+                    )
+                ]
+            _write_json(self.state / "05_runtime_evidence" / "summary.json", skipped)
+
+        if self.mode == "online" and needs_independent_review(scope):
+            review = review_high_risk(
+                self.project_root,
+                scope,
+                diff_fingerprint=getattr(scope, "diff_fingerprint", "") or "",
+                build=build,
+                manifest_judgment=build.get("manifest_judgment"),
+                static_rules=static_rules,
             )
+            review["run_id"] = run_id
+            _write_json(self.state / "06_review.json", review)
 
         component = self._component()
         if device.get("serial"):
@@ -202,6 +241,7 @@ class StateMachine:
         verdict_obj = verify(evidence, run_id, round_no, repro)
         payload = to_dict(verdict_obj)
         payload["mode"] = self.mode
+        payload["diff_fingerprint"] = getattr(scope, "diff_fingerprint", None)
         high_risk = [t for t in scope.risk_tags if t in {"PROJECT_GRADLE_CHANGED", "DEPENDENCY_CHANGED", "MANIFEST_CHANGED", "MULTIPROCESS_OR_INIT"}]
         if high_risk:
             payload.setdefault("notes", [])
@@ -291,6 +331,7 @@ class StateMachine:
                 else ("构建已完成，但启动失败或发生崩溃。" if status == "FAIL" else "构建已完成，但没有可用设备，未能启动应用。")
             ),
             "mode": self.mode,
+            "diff_fingerprint": getattr(scope, "diff_fingerprint", None),
             "notes": [
                 "本次没有检测到业务代码改动，因此只同步配置并启动应用，没有做完整运行验收。"
             ],
@@ -311,8 +352,11 @@ class StateMachine:
     def _step1_change(self, run_id: str, base: str):
         git = GitTool(self.runner, self.project_root)
         scope = git.get_diff(base=base, include_untracked=True)
+        fingerprint = diff_fingerprint(self.runner, self.project_root, base=base)
+        scope.diff_fingerprint = fingerprint
         payload = to_dict(scope)
         payload["run_id"] = run_id
+        payload["diff_fingerprint"] = fingerprint
         _write_json(self.state / "01_change_scope.json", payload)
         _write_json(self.state / "progress.json", {"run_id": run_id, "step": 1})
         return scope
@@ -332,6 +376,23 @@ class StateMachine:
         payload["mode"] = self.mode
         high_risk = [t for t in scope.risk_tags if t in {"PROJECT_GRADLE_CHANGED", "DEPENDENCY_CHANGED", "MANIFEST_CHANGED", "MULTIPROCESS_OR_INIT"}]
         payload["high_risk"] = high_risk
+        payload["diff_fingerprint"] = getattr(scope, "diff_fingerprint", None)
+        payload["current_fingerprint"] = getattr(scope, "diff_fingerprint", None)
+        if self.mode == "online":
+            pages = collect_page_targets(
+                self.project_root,
+                scope,
+                application_id=self.config["project"]["application_id"],
+                launch_activity=self.config["project"]["launch_activity"],
+            )
+            payload["pages"] = pages
+            payload["require_ui_tree"] = any(
+                "ui_tree" in (c.evidence_type or []) for c in plan.checks
+            )
+            payload["require_tests"] = production_code_changed([f.path for f in scope.files]) and bool(
+                find_unit_test_files(self.project_root)
+            )
+            payload["require_review"] = needs_independent_review(scope)
         _write_json(self.state / "02_verify_plan.json", payload)
         _write_json(self.state / "progress.json", {"run_id": run_id, "step": 2})
         return plan
@@ -364,9 +425,127 @@ class StateMachine:
             "r8": inspect_r8_usage(self.project_root, variant),
             "error_signature_hash": None if success else error_signature(log),
         }
+        if self.mode == "online" and success:
+            payload["manifest_judgment"] = judge_merged_manifest(
+                self.project_root,
+                variant=variant,
+                application_id=self.config["project"]["application_id"],
+                launch_activity=self.config["project"]["launch_activity"],
+            )
+        elif self.mode == "online":
+            payload["manifest_judgment"] = {
+                "available": False,
+                "launch_resolves": False,
+                "reason": "构建未成功，未核对合并 Manifest",
+            }
         _write_json(self.state / "03_build_evidence.json", payload)
         _write_json(self.state / "progress.json", {"run_id": run_id, "step": 3})
         return payload
+
+    def _step3_online_tests(self, run_id: str, scope, build: dict) -> dict[str, Any]:
+        test_files = find_unit_test_files(self.project_root)
+        required = production_code_changed([f.path for f in scope.files]) and bool(test_files)
+        payload: dict[str, Any] = {
+            "run_id": run_id,
+            "required": required,
+            "test_files": test_files,
+            "ran": False,
+            "ok": not required,
+            "log": "",
+            "reason": "工程没有单元测试，本次不要求测试日志" if not test_files else "本次没有生产代码变更",
+        }
+        if not required:
+            _write_json(self.state / "03_test_evidence.json", payload)
+            return payload
+        if not build.get("success"):
+            payload["reason"] = "构建未成功，单元测试未跑"
+            payload["ok"] = False
+            _write_json(self.state / "03_test_evidence.json", payload)
+            return payload
+        gradle = GradleTool(self.runner, self.project_root, self.config)
+        task = gradle.unit_test_task(self.config["project"]["module"], self.config["project"]["variant"])
+        result = gradle.run([task])
+        log = result.combined
+        judged = judge_test_log(log, result.returncode)
+        env = check_env_fault(log)
+        payload.update(
+            {
+                "ran": True,
+                "task": task,
+                "returncode": result.returncode,
+                "log": log[-20000:],
+                "ok": bool(judged["ok"]) and env is None,
+                "ran_count": judged["ran"],
+                "reason": "测试被环境故障挡住" if env else judged["reason"],
+                "blocked_env": bool(env),
+                "repro_command": gradle.repro_command([task]),
+            }
+        )
+        if env:
+            payload["ok"] = False
+        _write_json(self.state / "03_test_evidence.json", payload)
+        (self.state / "03_test_log.txt").write_text(log, encoding="utf-8")
+        return payload
+
+    def _open_changed_pages(self, serial, adb, ui, runtime_dir, scope, launch) -> list[dict[str, Any]]:
+        targets = collect_page_targets(
+            self.project_root,
+            scope,
+            application_id=self.config["project"]["application_id"],
+            launch_activity=self.config["project"]["launch_activity"],
+        )
+        launch_component = self._component()
+        opened_launch = launch.get("launch_code") == 0 and not launch.get("crash")
+        pages: list[dict[str, Any]] = []
+        for target in targets:
+            record = dict(target)
+            component = target.get("component")
+            if not component:
+                record["opened"] = False
+                record["reason"] = "找不到可启动的宿主页面"
+                pages.append(record)
+                continue
+            if component == launch_component and opened_launch:
+                record["opened"] = True
+                record["reason"] = "启动页已打开"
+                pages.append(record)
+                continue
+            started = adb.launch_and_capture_log(
+                serial,
+                self.config["project"]["application_id"],
+                component,
+            )
+            ok = started.get("launch_code") == 0 and not started.get("crash")
+            if ok:
+                dump = ui.dump_hierarchy(serial, runtime_dir / f"uidump_{target['name']}.xml")
+                shot = ui.screenshot(serial, runtime_dir / f"screenshot_{target['name']}.png")
+                record["ui_ok"] = dump.get("ok")
+                record["screenshot_ok"] = shot.get("ok")
+                record["opened"] = bool(dump.get("ok") and shot.get("ok"))
+                record["reason"] = "页面已打开" if record["opened"] else "页面启动后缺少 UI 树或截图"
+            else:
+                record["opened"] = False
+                record["reason"] = "页面启动失败或崩溃"
+            pages.append(record)
+        return pages
+
+    def _apply_online_gate(self, verdict: dict[str, Any]) -> dict[str, Any]:
+        gate = evaluate_gate(self.project_root, base=getattr(self, "base", "HEAD"), runner=self.runner)
+        write_gate(self.project_root, gate)
+        verdict["gate"] = gate
+        if verdict.get("status") == "PASS" and not gate.get("passed"):
+            verdict["status"] = "PARTIAL"
+            verdict["next_action"] = "ESCALATE_TO_HUMAN"
+            verdict.setdefault("notes", [])
+            verdict["notes"] = list(verdict.get("notes") or []) + [
+                "门禁未通过: " + "; ".join((gate.get("missing") or []) + (gate.get("blockers") or []))
+            ]
+            _write_json(self.state / "06_verdict.json", verdict)
+            self._write_report(verdict)
+        else:
+            _write_json(self.state / "06_verdict.json", verdict)
+            self._write_report(verdict)
+        return verdict
 
     def _step4_device(self, run_id: str, build: dict) -> dict[str, Any]:
         adb = AdbTool(self.runner, self.config, sleeper=self.sleeper)
@@ -396,7 +575,7 @@ class StateMachine:
         _write_json(self.state / "progress.json", {"run_id": run_id, "step": 4})
         return payload
 
-    def _step5_runtime(self, run_id: str, device: dict) -> dict[str, Any]:
+    def _step5_runtime(self, run_id: str, device: dict, scope=None) -> dict[str, Any]:
         serial = device["serial"]
         adb = AdbTool(self.runner, self.config, sleeper=self.sleeper)
         ui = UiTool(self.runner, adb_bin=adb.adb_bin())
@@ -409,6 +588,9 @@ class StateMachine:
         (runtime_dir / "logcat.txt").write_text(launch.get("logcat") or "", encoding="utf-8")
         ui_dump = ui.dump_hierarchy(serial, runtime_dir / "uidump.xml")
         shot = ui.screenshot(serial, runtime_dir / "screenshot.png")
+        pages = []
+        if self.mode == "online" and scope is not None:
+            pages = self._open_changed_pages(serial, adb, ui, runtime_dir, scope, launch)
         summary = {
             "run_id": run_id,
             "serial": serial,
@@ -423,6 +605,7 @@ class StateMachine:
             "ui_nodes": ui_dump.get("nodes"),
             "screenshot_ok": shot.get("ok"),
             "screenshot_path": shot.get("path"),
+            "pages": pages,
             "error_signature_hash": error_signature(launch.get("logcat") or "")
             if launch.get("crash") or launch.get("anr")
             else None,

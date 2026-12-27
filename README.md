@@ -238,14 +238,19 @@ dvl untrack-git
 
 Agent 版给 Cursor、Claude Code、Codex 这类能读文件、能执行本地命令的编程助手。它沿用“先安装说明，再按改动做收尾检查”的用法。真正执行编译、装包、取证和写报告的，仍是本地的 `dvl verify`。
 
-Agent 版会按你本地改过的文件做 Android 专项检查，包括：
+Agent 版会按你本地改过的文件做 Android 专项检查，并且这些规则会在 `dvl verify --mode online` 里真正执行：
 
-- Manifest、Gradle、依赖
-- Activity、Fragment、Compose、布局
+- Kotlin / Java 语法、未解析引用、资源 id 和资源名
+- Manifest 的 exported、permission、intent-filter，以及合并后的启动组件
+- Gradle、依赖、minSdk
+- Activity、Fragment、Compose、布局：打开改动页面，而不只启动首页
+- 生命周期未解除注册、主线程阻塞、可空 Intent extra、协程泄漏
 - LiveData、Flow、协程
+- ProGuard / R8 keep 缺口
+- 工程里已有的单元测试和真实测试日志
 - logcat、截图、界面控件树、ANR
 
-如果改了工程根目录的 Gradle 配置或依赖，报告会单独标成高风险。
+如果改了工程根目录的 Gradle 配置、依赖、Manifest 组件或 Application，必须留下只读独立复核记录。证据绑定当前 diff，代码再改旧报告作废。
 
 ### 安装 Agent 版
 
@@ -275,10 +280,13 @@ dvl install --project /path/to/your-android-app
 收尾时应在工程根目录执行：
 
 ```bash
+dvl impact
 dvl verify --mode online
+dvl status
+dvl gate
 ```
 
-然后阅读 `.dvl/dvl-state/07_report.md`，把结论和复现命令告诉你。没有跑过的检查，不能写成已经验证。缺证据时不能说通过。
+`dvl impact` 列出这次改了什么。`dvl status` 列出还缺什么证据，只读且退出 0。`dvl gate` 只有在证据齐全、指纹仍对应当前 diff、结论为 `PASS` 时才退出 0。然后阅读 `.dvl/dvl-state/07_report.md`，把结论和复现命令告诉你。没有跑过的检查，不能写成已经验证。缺证据时不能说通过。**`dvl gate` 退出码不是 0 时，不能说完成。**
 
 Android Studio 里的 `DVL Verify` 按钮始终走离线版。Agent 会话里的收尾检查走 Agent 版。
 
@@ -382,6 +390,9 @@ dvl install --project /path/to/your-android-app
 dvl init
 dvl verify --mode offline
 dvl verify --mode online
+dvl impact
+dvl status
+dvl gate
 dvl verify --base main
 dvl studio-setup
 dvl track-git

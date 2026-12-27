@@ -75,6 +75,11 @@ class GradleTool:
         mod = module if module.startswith(":") else f":{module}"
         return f"{mod}:lint{cap}"
 
+    def unit_test_task(self, module: str, variant: str) -> str:
+        cap = variant[:1].upper() + variant[1:]
+        mod = module if module.startswith(":") else f":{module}"
+        return f"{mod}:test{cap}UnitTest"
+
     def repro_command(self, tasks: list[str]) -> str:
         extra = self.config["gradle"].get("extra_flags") or []
         return format_cmd([self.config["gradle"]["wrapper"], *tasks, *extra])
