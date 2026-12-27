@@ -87,8 +87,9 @@ def _render_repair_sections(repair: dict[str, Any]) -> list[str]:
     lines = [
         "## 自主修复",
         "",
-        f"- 使用模型: `{repair.get('model') or 'inherit'}`",
-        f"- 模型来源: `{repair.get('model_source') or 'inherit'}`",
+        "- 执行者: 当前对话 Agent",
+        "- DVL 未拉起独立修复进程",
+        f"- 修复说明: `{repair.get('brief_path') or ''}`",
         "",
         "### 已修复",
         "",
@@ -113,21 +114,23 @@ def _render_repair_sections(repair: dict[str, Any]) -> list[str]:
             f"- `{item.get('id')}` {item.get('summary') or ''} "
             f"（已尝试 {item.get('attempts')} 次，{reason}）"
         )
-    lines.extend(["", "### 登录", ""])
-    login = repair.get("login") or {}
-    if login.get("required") and not login.get("completed"):
-        lines.append("- 修复未开始，因为登录没有完成。")
-        lines.append("- 问题没有被修复。")
-        if login.get("cancelled"):
-            lines.append("- 用户取消了登录。")
-        if login.get("prompt"):
-            lines.append("- 提示:")
-            for prompt_line in str(login.get("prompt")).splitlines():
-                lines.append(f"  {prompt_line}")
-    elif login.get("required") and login.get("completed"):
-        lines.append("- 登录已完成，已继续原来的修复循环。")
-    else:
-        lines.append("- 本次修复不需要额外登录。")
+    pending = repair.get("pending") or []
+    lines.extend(["", "### 待当前 Agent 修复", ""])
+    if not pending:
+        lines.append("- 无")
+    for item in pending:
+        lines.append(
+            f"- `{item.get('id')}` {item.get('summary') or ''} "
+            f"文件: {item.get('file') or '见报告'} "
+            f"错误: {item.get('detail') or item.get('summary') or ''}"
+        )
+    if repair.get("brief"):
+        lines.extend(["", "### 修复说明", ""])
+        lines.append("请当前对话 Agent 按下面说明一次修一个问题，然后重新跑验收和门禁。")
+        lines.append("")
+        lines.append("```")
+        lines.append(str(repair.get("brief")).rstrip())
+        lines.append("```")
     lines.extend(["", "### 高风险修复", ""])
     high_risk = repair.get("high_risk") or []
     if repair.get("high_risk_happened") or high_risk:

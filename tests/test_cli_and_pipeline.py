@@ -266,14 +266,19 @@ def test_l2_adds_missing_import_then_reverify(tmp_path: Path):
 
     runner.on(argv_has("gradlew"), gradle)
 
-    def repair(request):
-        text = activity.read_text(encoding="utf-8")
-        if "import com.example.app.UserRepository" not in text:
-            activity.write_text("import com.example.app.UserRepository\n" + text, encoding="utf-8")
-        return {"spawned": True, "ok": True, "model": request.get("model"), "model_source": request.get("model_source")}
-
-    machine = StateMachine(project, runner=runner, sleeper=lambda _s: None, repair_agent=repair, agent_model="host-model")
+    machine = StateMachine(project, runner=runner, sleeper=lambda _s: None)
+    first = machine.run(level="L2", resume=False, mode="online")
+    assert first["status"] == "FAIL"
+    assert "import com.example.app.UserRepository" not in activity.read_text(encoding="utf-8")
+    report = (project / ".dvl/dvl-state/07_report.md").read_text(encoding="utf-8")
+    brief = (project / ".dvl/dvl-state/repair_brief.md").read_text(encoding="utf-8")
+    assert "UserRepository" in report or "UserRepository" in brief
+    assert "当前对话" in brief
+    text = activity.read_text(encoding="utf-8")
+    activity.write_text("import com.example.app.UserRepository\n" + text, encoding="utf-8")
     verdict = machine.run(level="L2", resume=False, mode="online")
     assert "import com.example.app.UserRepository" in activity.read_text(encoding="utf-8")
     assert calls["n"] >= 2
     assert verdict["status"] == "PASS"
+    assert verdict["repair"]["fixed"]
+    assert verdict["repair"]["spawned"] is False

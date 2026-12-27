@@ -33,7 +33,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_verify.add_argument(
         "--agent-model",
         default=None,
-        help="当前宿主 Agent 的模型。L2/L3 修复 Agent 必须使用同一模型，不能改成另一个硬编码模型",
+        help="保留兼容。DVL 不再据此拉起独立修复进程；L2/L3 由当前对话 Agent 按报告修复",
     )
     p_verify.add_argument("--fresh", action="store_true", help="忽略上次 loop 状态，重新计数")
     p_verify.add_argument(
@@ -108,9 +108,10 @@ def main(argv: list[str] | None = None) -> int:
         mode = resolve_mode(None if args.mode == "auto" else args.mode, home=home)
         machine = StateMachine(root)
         if args.fresh:
-            loop = machine.state / "loop.json"
-            if loop.exists():
-                loop.unlink()
+            for name in ("loop.json", "l2_l3_repair.json", "repair_brief.md"):
+                path = machine.state / name
+                if path.exists():
+                    path.unlink()
         verdict = machine.run(
             base=args.base,
             level=args.level,

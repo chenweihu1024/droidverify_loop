@@ -1,8 +1,8 @@
-"""Online L2/L3 repair loop: one problem at a time, at most 3 attempts each.
+"""Online L2/L3 repair brief for the current host agent.
 
-Decision: verification stays independent. The repair agent only edits code.
-DVL then re-runs the same evidence pipeline. High-risk repairs are recorded,
-never folded into ordinary fixes.
+Decision: DVL does not spawn a separate repair CLI and does not contain a model.
+It finds the problems, writes a brief, and leaves the edits to the agent already
+in the user's dialog. After that agent edits, verification is rerun.
 """
 
 from __future__ import annotations
@@ -13,10 +13,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from dvl.agents.repair_agent import RepairFn, resolve_current_model, spawn_repair_agent
-from dvl.agents.repair_login import LoginWaitFn, build_login_prompt, is_interactive_terminal, wait_for_repair_login
 from dvl.models import ChangeScope
-from dvl.runner import CommandRunner
 from dvl.safety import is_protected_path
 from dvl.tools.fix_advice import FILE_LINE_RE, extract_gradle_errors
 
@@ -210,7 +207,7 @@ def snapshot_sources(project_root: Path) -> dict[str, str]:
     return files
 
 
-def should_spawn_repair(mode: str, level: str, verdict: dict[str, Any], build: dict[str, Any] | None = None) -> bool:
+def should_prepare_repair_brief(mode: str, level: str, verdict: dict[str, Any], build: dict[str, Any] | None = None) -> bool:
     if mode != "online":
         return False
     if level not in {"L2", "L3"}:
@@ -224,166 +221,184 @@ def should_spawn_repair(mode: str, level: str, verdict: dict[str, Any], build: d
     return True
 
 
-def run_repair_loop(
+def prepare_host_repair(
     *,
     project_root: Path,
     state_dir: Path,
     verdict: dict[str, Any],
     scope: ChangeScope,
     level: str,
-    agent_model: str | None,
-    repair_fn: RepairFn | None,
-    reverify,
     max_attempts: int = MAX_ATTEMPTS_PER_PROBLEM,
-    login_wait_fn: LoginWaitFn | None = None,
-    runner: CommandRunner | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    model_info = resolve_current_model(agent_model)
+    previous = _read_json(state_dir / "l2_l3_repair.json")
+    current_problems = extract_problems(verdict, state_dir) if verdict.get("status") == "FAIL" else []
+    current_ids = {p["id"] for p in current_problems}
+    previous_pending = list(previous.get("pending") or [])
+    previous_ids = {p["id"] for p in previous_pending}
+    attempts = dict(previous.get("attempt_counts") or {})
+    fixed = list(previous.get("fixed") or [])
+    unfixed = list(previous.get("unfixed") or [])
+    high_risk = list(previous.get("high_risk") or [])
+    fixed_ids = {item["id"] for item in fixed}
+    unfixed_ids = {item["id"] for item in unfixed}
+
+    before = previous.get("source_snapshot") or {}
+    after = snapshot_sources(project_root)
+    if before:
+        detected = classify_high_risk_repair(project_root, before, after, scope)
+        if detected:
+            high_risk.append(
+                {
+                    "problem_id": (previous.get("current_problem") or {}).get("id"),
+                    "summary": (previous.get("current_problem") or {}).get("summary"),
+                    "items": detected,
+                }
+            )
+
+    if previous_pending:
+        for item in previous_pending:
+            pid = item["id"]
+            if pid in current_ids or pid in fixed_ids or pid in unfixed_ids:
+                continue
+            record = {
+                "id": pid,
+                "summary": item.get("summary"),
+                "file": item.get("file"),
+                "line": item.get("line"),
+                "kind": item.get("kind"),
+                "attempts": int(attempts.get(pid) or 0) + 1,
+                "reason": "当前对话 Agent 修复后问题已清除",
+            }
+            fixed.append(record)
+            fixed_ids.add(pid)
+
+        for problem in current_problems:
+            pid = problem["id"]
+            if pid not in previous_ids or pid in unfixed_ids or pid in fixed_ids:
+                continue
+            attempts[pid] = int(attempts.get(pid) or 0) + 1
+            if attempts[pid] >= max_attempts:
+                unfixed.append(
+                    {
+                        "id": pid,
+                        "summary": problem.get("summary"),
+                        "file": problem.get("file"),
+                        "line": problem.get("line"),
+                        "kind": problem.get("kind"),
+                        "attempts": attempts[pid],
+                        "reason": "仍未清除",
+                    }
+                )
+                unfixed_ids.add(pid)
+
+    pending = [
+        problem
+        for problem in current_problems
+        if problem["id"] not in unfixed_ids and problem["id"] not in fixed_ids
+    ]
+    current_problem = pending[0] if pending else None
+    brief = build_repair_brief(
+        level=level,
+        pending=pending,
+        current_problem=current_problem,
+        max_attempts=max_attempts,
+        attempts=attempts,
+        build_log_path=str(state_dir / "03_build_log.txt"),
+        compiler_errors=list((_read_json(state_dir / "03_build_evidence.json").get("compiler_errors") or [])),
+    )
+    brief_path = state_dir / "repair_brief.md"
+    brief_path.write_text(brief, encoding="utf-8")
+
     summary: dict[str, Any] = {
         "enabled": True,
+        "spawned": False,
+        "host_agent": True,
         "level": level,
-        "model": model_info["model"],
-        "model_source": model_info["source"],
-        "fixed": [],
-        "unfixed": [],
-        "high_risk": [],
-        "attempts": [],
-        "spawned": 0,
-        "login": {
-            "required": False,
-            "completed": True,
-            "cancelled": False,
-            "prompt": "",
-            "interactive": is_interactive_terminal(),
-        },
-        "started": True,
+        "fixed": fixed,
+        "unfixed": unfixed,
+        "pending": pending,
+        "current_problem": current_problem,
+        "attempt_counts": attempts,
+        "high_risk": high_risk,
+        "high_risk_happened": bool(high_risk),
+        "brief_path": str(brief_path),
+        "brief": brief,
+        "source_snapshot": after,
+        "max_attempts": max_attempts,
     }
-    current = verdict
-    unfixed_ids: set[str] = set()
-    login_blocked = False
-    login_waits = 0
-
-    while current.get("status") == "FAIL" and not login_blocked:
-        problems = extract_problems(current, state_dir)
-        pending = [p for p in problems if p["id"] not in unfixed_ids and p["id"] not in {x["id"] for x in summary["fixed"]}]
-        if not pending:
-            break
-        problem = pending[0]
-        cleared = False
-        last_reason = "修复后问题仍在"
-        attempt = 0
-        while attempt < max_attempts:
-            attempt += 1
-            before = snapshot_sources(project_root)
-            build = _read_json(state_dir / "03_build_evidence.json")
-            request = {
-                "project": str(project_root),
-                "state_dir": str(state_dir),
-                "level": level,
-                "attempt": attempt,
-                "max_attempts": max_attempts,
-                "model": model_info["model"],
-                "model_source": model_info["source"],
-                "problem": problem,
-                "build_log_path": str(state_dir / "03_build_log.txt"),
-                "compiler_errors": list(build.get("compiler_errors") or extract_gradle_errors(_full_build_log(state_dir, build))),
-                "scope_files": [f.path for f in scope.files],
-            }
-            spawn = repair_fn or (lambda req: spawn_repair_agent(req, runner=runner))
-            result = spawn(request)
-            if result.get("login_required"):
-                login_result = _handle_login_required(
-                    result=result,
-                    login_wait_fn=login_wait_fn,
-                    runner=runner,
-                    summary=summary,
-                )
-                if login_result.get("ok"):
-                    login_waits += 1
-                    if login_waits > 3:
-                        login_blocked = True
-                        summary["login"]["completed"] = False
-                        last_reason = "修复未开始，因为登录没有完成"
-                        break
-                    attempt -= 1
-                    continue
-                login_blocked = True
-                last_reason = "修复未开始，因为登录没有完成"
-                break
-            summary["spawned"] += 1 if result.get("spawned", True) else 0
-            after = snapshot_sources(project_root)
-            high_risk = classify_high_risk_repair(project_root, before, after, scope)
-            attempt_record = {
-                "problem_id": problem["id"],
-                "attempt": attempt,
-                "spawned": bool(result.get("spawned", True)),
-                "ok": bool(result.get("ok")),
-                "model": result.get("model", model_info["model"]),
-                "model_source": result.get("model_source", model_info["source"]),
-                "reason": result.get("reason"),
-                "high_risk": high_risk,
-            }
-            summary["attempts"].append(attempt_record)
-            if high_risk:
-                summary["high_risk"].append(
-                    {
-                        "problem_id": problem["id"],
-                        "attempt": attempt,
-                        "summary": problem.get("summary"),
-                        "items": high_risk,
-                    }
-                )
-            current = reverify()
-            remaining_ids = {p["id"] for p in extract_problems(current, state_dir)}
-            if current.get("status") == "PASS" or problem["id"] not in remaining_ids:
-                cleared = True
-                last_reason = "问题已清除"
-                break
-            last_reason = result.get("reason") or "修复后问题仍在"
-            if not result.get("spawned", True):
-                # No CLI / spawn failed: still counts as an attempt, then retry until 3.
-                continue
-        if login_blocked:
-            summary["started"] = False
-            remaining = extract_problems(current, state_dir)
-            for item in remaining:
-                if item["id"] in {x["id"] for x in summary["fixed"]}:
-                    continue
-                summary["unfixed"].append(
-                    {
-                        "id": item["id"],
-                        "summary": item.get("summary"),
-                        "file": item.get("file"),
-                        "line": item.get("line"),
-                        "kind": item.get("kind"),
-                        "attempts": 0,
-                        "reason": "修复未开始，因为登录没有完成",
-                    }
-                )
-            break
-        record = {
-            "id": problem["id"],
-            "summary": problem.get("summary"),
-            "file": problem.get("file"),
-            "line": problem.get("line"),
-            "kind": problem.get("kind"),
-            "attempts": attempt,
-            "reason": last_reason,
-        }
-        if cleared:
-            summary["fixed"].append(record)
-        else:
-            summary["unfixed"].append(record)
-            unfixed_ids.add(problem["id"])
-
-    summary["high_risk_happened"] = bool(summary["high_risk"])
     (state_dir / "l2_l3_repair.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-    current = dict(current)
+    current = dict(verdict)
     current["repair"] = summary
     notes = list(current.get("notes") or [])
     notes.append(_repair_note(summary))
     current["notes"] = notes
     return current, summary
+
+
+def build_repair_brief(
+    *,
+    level: str,
+    pending: list[dict[str, Any]],
+    current_problem: dict[str, Any] | None,
+    max_attempts: int,
+    attempts: dict[str, int],
+    build_log_path: str,
+    compiler_errors: list[str],
+) -> str:
+    lines = [
+        "# DVL 修复说明（交给当前对话 Agent）",
+        "",
+        "DVL 没有拉起另一个修复进程，也不会假装已经改过代码。",
+        "请由当前对话里的这个 Agent 修改业务代码。",
+        "一次只修一个问题。每个问题最多尝试 3 次。",
+        "修完当前问题后，重新执行：",
+        "",
+        "```bash",
+        f"dvl verify --mode online --level {level}",
+        "dvl status",
+        "dvl gate",
+        "```",
+        "",
+        "`dvl gate` 退出码不是 0 时，不能说完成。",
+        "",
+        f"完整构建日志: `{build_log_path}`",
+        "",
+        "## 编译错误",
+        "",
+    ]
+    if compiler_errors:
+        for line in compiler_errors:
+            lines.append(f"- {line}")
+    else:
+        lines.append("- 无单独提取的编译错误，请看报告和构建日志。")
+    lines.extend(["", "## 待修问题", ""])
+    if not pending:
+        lines.append("- 无")
+    for index, problem in enumerate(pending, start=1):
+        used = int(attempts.get(problem["id"]) or 0)
+        marker = "当前先修" if current_problem and problem["id"] == current_problem["id"] else "随后再修"
+        lines.append(f"### {index}. {marker}")
+        lines.append("")
+        lines.append(f"- id: `{problem.get('id')}`")
+        lines.append(f"- 问题: {problem.get('summary')}")
+        lines.append(f"- 文件: {problem.get('file') or '见报告'}")
+        lines.append(f"- 行号: {problem.get('line') or '见报告'}")
+        lines.append(f"- 编译/验收错误: {problem.get('detail') or problem.get('summary')}")
+        lines.append(f"- 已尝试: {used} / {max_attempts}")
+        lines.append("")
+    if current_problem:
+        lines.extend(
+            [
+                "## 当前指令",
+                "",
+                f"只修这一个问题：{current_problem.get('summary')}",
+                f"文件：{current_problem.get('file') or '见报告'}",
+                f"错误：{current_problem.get('detail') or current_problem.get('summary')}",
+                "不要同时改其他问题。修完后重新跑验收。",
+                "",
+            ]
+        )
+    return "\n".join(lines)
 
 
 def attach_repair_report_fields(verdict: dict[str, Any], summary: dict[str, Any] | None) -> dict[str, Any]:
@@ -395,58 +410,15 @@ def attach_repair_report_fields(verdict: dict[str, Any], summary: dict[str, Any]
 
 
 def _repair_note(summary: dict[str, Any]) -> str:
-    login = summary.get("login") or {}
-    if login.get("required") and not login.get("completed"):
-        return "修复未开始，因为登录没有完成。问题没有被修复。"
     high = "发生过高风险修复" if summary.get("high_risk_happened") else "没有发生高风险修复"
+    pending = len(summary.get("pending") or [])
     return (
-        f"自主修复: 已修复 {len(summary.get('fixed') or [])} 项，"
-        f"未修复 {len(summary.get('unfixed') or [])} 项，{high}。"
+        f"修复由当前对话 Agent 执行，DVL 没有拉起独立修复进程。"
+        f"已修复 {len(summary.get('fixed') or [])} 项，"
+        f"未修复 {len(summary.get('unfixed') or [])} 项，"
+        f"待修 {pending} 项，{high}。"
+        f"修复说明: {summary.get('brief_path')}"
     )
-
-
-def _handle_login_required(
-    *,
-    result: dict[str, Any],
-    login_wait_fn: LoginWaitFn | None,
-    runner: CommandRunner | None,
-    summary: dict[str, Any],
-) -> dict[str, Any]:
-    interactive = is_interactive_terminal()
-    prompt = build_login_prompt(
-        cli=result.get("cli"),
-        interactive=interactive,
-        rerun_required=False,
-    )
-    summary["login"] = {
-        "required": True,
-        "completed": False,
-        "cancelled": False,
-        "prompt": prompt,
-        "interactive": interactive,
-        "cli": result.get("cli"),
-    }
-    waiter = login_wait_fn or (
-        lambda ctx: wait_for_repair_login(ctx, runner=runner, interactive=interactive)
-    )
-    waited = waiter(
-        {
-            "cli": result.get("cli"),
-            "prompt": prompt,
-            "interactive": interactive,
-            "rerun_required": False,
-        }
-    )
-    summary["login"]["prompt"] = waited.get("prompt") or prompt
-    summary["login"]["interactive"] = bool(waited.get("interactive", interactive))
-    if waited.get("ok"):
-        summary["login"]["completed"] = True
-        summary["login"]["cancelled"] = False
-        return waited
-    summary["login"]["completed"] = False
-    summary["login"]["cancelled"] = bool(waited.get("cancelled"))
-    summary["started"] = False
-    return waited
 
 
 def _parse_compile_line(line: str) -> dict[str, Any]:

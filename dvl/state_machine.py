@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from dvl.agents.planner import plan_checks
-from dvl.agents.repair_loop import run_repair_loop, should_spawn_repair
+from dvl.agents.repair_loop import prepare_host_repair, should_prepare_repair_brief
 from dvl.agents.reviewer import needs_independent_review, review_high_risk
 from dvl.agents.verifier import ReadOnlyEvidence, verify
 from dvl.circuit_breaker import check_circuit_breaker
@@ -66,16 +66,12 @@ class StateMachine:
         project_root: Path,
         runner: CommandRunner | None = None,
         sleeper=time.sleep,
-        repair_agent=None,
         agent_model: str | None = None,
-        login_wait_fn=None,
     ):
         self.project_root = project_root.resolve()
         self.runner = runner or SubprocessRunner()
         self.sleeper = sleeper
-        self.repair_agent = repair_agent
         self.agent_model = agent_model
-        self.login_wait_fn = login_wait_fn
         self.config = load_config(self.project_root)
         self.state = state_dir(self.project_root)
         self.state.mkdir(parents=True, exist_ok=True)
@@ -132,29 +128,23 @@ class StateMachine:
             except json.JSONDecodeError:
                 build = {}
 
-        if should_spawn_repair(self.mode, level, verdict, build):
+        previous_repair = (self.state / "l2_l3_repair.json").exists()
+        follow_up = (
+            self.mode == "online"
+            and level in {"L2", "L3"}
+            and previous_repair
+            and verdict.get("status") in {"PASS", "FAIL"}
+        )
+        if should_prepare_repair_brief(self.mode, level, verdict, build) or follow_up:
             scope = self._load_scope()
             max_attempts = int(self.config["policy"].get("max_repair_attempts") or 3)
-
-            def reverify() -> dict[str, Any]:
-                loop["round"] = int(loop.get("round") or 0) + 1
-                nxt = self._run_once(run_id=run_id, round_no=loop["round"], base=base, level=level)
-                loop["last_status"] = nxt.get("status")
-                _write_json(loop_path, loop)
-                return nxt
-
-            verdict, repair_summary = run_repair_loop(
+            verdict, repair_summary = prepare_host_repair(
                 project_root=self.project_root,
                 state_dir=self.state,
                 verdict=verdict,
                 scope=scope,
                 level=level,
-                agent_model=self.agent_model,
-                repair_fn=self.repair_agent,
-                reverify=reverify,
                 max_attempts=max_attempts,
-                login_wait_fn=self.login_wait_fn,
-                runner=self.runner,
             )
             last_verdict = verdict
             _write_json(self.state / "06_verdict.json", verdict)
@@ -163,10 +153,14 @@ class StateMachine:
                 verdict["next_action"] = "ESCALATE_TO_HUMAN"
                 _write_json(self.state / "06_verdict.json", verdict)
                 self._write_report(verdict)
+            elif verdict.get("status") != "PASS" and repair_summary.get("pending"):
+                verdict["next_action"] = "HOST_AGENT_FIX"
+                _write_json(self.state / "06_verdict.json", verdict)
+                self._write_report(verdict)
         elif self.mode == "offline" and level in {"L2", "L3"}:
             verdict.setdefault("notes", [])
             verdict["notes"] = list(verdict.get("notes") or []) + [
-                "离线配置工具版不启动修复 Agent，也不改业务代码。"
+                "离线配置工具版不改业务代码，也不把修复交给独立进程。"
             ]
             last_verdict = verdict
             self._write_report(verdict)
