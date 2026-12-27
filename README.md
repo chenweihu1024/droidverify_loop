@@ -1,5 +1,20 @@
 # DroidVerify Loop（DVL）
 
+<table>
+  <tr>
+    <td align="center">
+      <img src="docs/images/offline.jpg" alt="离线版" width="420" />
+      <br />
+      离线版
+    </td>
+    <td align="center">
+      <img src="docs/images/agent.jpg" alt="在线版" width="420" />
+      <br />
+      在线版
+    </td>
+  </tr>
+</table>
+
 DroidVerify Loop，简称 DVL，是给 Android 工程用的交付验收工具。改完代码之后，它根据这次改动去编译、安装、启动，并收集日志、界面控件树和截图，最后写出一份能复查的报告。
 
 它面向 Android 工程师，也面向用辅助工具改代码的个人和团队。常见问题是：代码看起来没问题，或者 Gradle 显示编译通过，合入后才发现依赖注入失败、资源缺失、界面错位、冷启动崩溃、ANR，或者其实是构建环境自己出了故障。
@@ -167,6 +182,53 @@ dvl verify --mode offline
 - 你没有改业务代码：同步配置并启动应用。
 
 没有 `adb` 或设备时，编译检查仍可进行，运行检查会停在 `BLOCKED`。
+
+---
+
+## Android Studio 运行配置
+
+`dvl init` 会在 Android 工程里自动写出运行配置，不用再单独执行 `dvl studio-setup`，也不用手写 External Tools。
+
+初始化会生成这些文件：
+
+- `.dvl/config.yaml`：工程配置
+- `.dvl/lessons.jsonl`：错题本
+- `.dvl/AGENT_PROMPT.md`：在线版说明书
+- `.dvl/studio/dvl-verify.sh`：离线验收脚本
+- `.dvl/studio/external-tools.xml`：备用的 External Tools 配置
+- `.dvl/studio/DVL_Verify.run.xml`：运行配置底稿
+- `.run/DVL_Verify.run.xml`：打开工程后 Studio 能读到的共享运行配置
+- `.idea/runConfigurations/DVL_Verify.xml`：出现在 Run 按钮旁边的 `DVL Verify`
+
+如果当时还没有 `.idea/`，`dvl init` 仍会先把上述文件写好。之后用 Android Studio 打开这个工程，运行配置下拉框里会出现 `DVL Verify`。
+
+用法：
+
+1. 用 Android Studio 打开已经执行过 `dvl init` 的工程。
+2. 在窗口上方、Run 按钮旁边的运行配置下拉框里选择 `DVL Verify`。
+3. 点 Run。
+
+这个配置会调用 `.dvl/studio/dvl-verify.sh`。脚本在工程根目录执行：
+
+```bash
+dvl verify --mode offline --fresh
+```
+
+也就是每次点击都重新做一次离线验收，不沿用上一次的验收状态。没有业务改动时，它会同步配置并启动应用。
+
+默认情况下，这些 DVL 文件不进入 git。`dvl init` 会在工程 `.gitignore` 里加上独立区块，并同时写入本地 `.git/info/exclude`。`git add` 不会带上 `.dvl/`、`.run/DVL_Verify.run.xml` 和 `.idea/runConfigurations/DVL_Verify.xml`。
+
+如果要把这些文件提交给团队，打开跟踪：
+
+```bash
+dvl track-git
+```
+
+恢复默认忽略：
+
+```bash
+dvl untrack-git
+```
 
 ---
 
